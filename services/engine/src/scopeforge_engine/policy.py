@@ -273,6 +273,7 @@ class Decision:
     approval_required: bool = False
     approval_preview: dict[str, Any] | None = None
     capability: str | None = None
+    resolved_ips: dict[str, list[str]] = field(default_factory=dict)
 
     def explain(self) -> str:
         verdict = "ALLOW" if self.allowed else "DENY"
@@ -289,7 +290,8 @@ def decide(
     now_s: float | None = None,
 ) -> Decision:
     reasons: list[str] = []
-    deny = lambda why: Decision(allowed=False, reasons=reasons + [why])  # noqa: E731
+    resolved_ips: dict[str, list[str]] = {}
+    deny = lambda why: Decision(allowed=False, reasons=reasons + [why], resolved_ips=resolved_ips)  # noqa: E731
 
     # 1. Run mode: plan/artifacts have zero target egress, by construction.
     if action.kind in ("http.request", "browser.navigate", "tool.exec"):
@@ -336,6 +338,7 @@ def decide(
             ok_ip, why_ip = check_addresses(ips, private_allowed)
             if not ok_ip:
                 return deny(f"hop {target.host}: {why_ip}")
+            resolved_ips[target.host] = list(ips)
             reasons.append(f"DNS {target.host}: {why_ip}")
 
     # 6. Method and tool class.
@@ -390,7 +393,7 @@ def decide(
     # 11–12. Capability mint + postcondition are the executor's job (Phase 7);
     # the kernel returns the exact permitted action fingerprint for minting.
     reasons.append(f"impact {action.impact} ({gate})")
-    return Decision(allowed=True, reasons=reasons)
+    return Decision(allowed=True, reasons=reasons, resolved_ips=resolved_ips)
 
 
 # -- engagement bridge --

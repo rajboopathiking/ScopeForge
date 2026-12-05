@@ -9,7 +9,8 @@ class ScopeGateConfig:
 
     def __init__(self, mode: str = "plan", scopes: Optional[List[str]] = None):
         self.mode = mode
-        self.scopes = scopes or ["authorized.example", "*.example.com", "localhost"]
+        # Empty scope = unknown = fail closed until operator/engagement defines assets.
+        self.scopes = list(scopes) if scopes is not None else []
 
     @classmethod
     def load(cls, config_path: Optional[Path] = None) -> "ScopeGateConfig":
