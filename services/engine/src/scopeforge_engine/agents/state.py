@@ -21,8 +21,7 @@ class AgentState(TypedDict, total=False):
     rag_context: str
     pending_approval: Optional[Dict[str, Any]]
     next_step: Optional[str]
-    # Explicit routing override from TUI `/agent <name>` (Open Code style).
-    # When set, supervisor skips heuristic and delegates directly.
     forced_agent: Optional[str]
     max_iterations: Optional[int]
-
+    token_usage: Dict[str, int]
+    run_id: Optional[str]

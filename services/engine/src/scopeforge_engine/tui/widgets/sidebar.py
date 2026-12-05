@@ -100,14 +100,11 @@ class SidebarWidget(Widget):
                     " [green]• PLAN[/]: Passive (0 packets)\n"
                     " [yellow]• ARTIFACTS[/]: Local files\n"
                     " [red]• LIVE[/]: Bounded authorized\n\n"
-                    "[bold green]Authorized Targets:[/]\n"
-                    " - authorized.example\n"
-                    " - *.example.com\n"
-                    " - localhost (8080, 8443)\n"
-                    " - 127.0.0.1\n\n"
+                    "[bold yellow]Authorized Targets:[/]\n"
+                    " (none — configure via /scope)\n\n"
                     "[bold red]Forbidden Boundaries:[/]\n"
-                    " - *.gov, *.mil\n"
-                    " - production.bank.com\n",
+                    " - *.gov, *.mil\n",
+                    id="scope-policy-panel",
                     classes="sidebar-content",
                 )
 
@@ -174,14 +171,32 @@ class SidebarWidget(Widget):
         except Exception:
             pass
 
+    def update_scope_panel(self, mode: str, scopes: List[str]):
+        try:
+            scope_lines = "\n".join(f" - {s}" for s in scopes[:12]) or " (none — denied by default)"
+            text = (
+                f"[bold]Active Mode:[/] [bold cyan]{mode.upper()}[/]\n"
+                " [green]• PLAN[/]: Passive (0 packets)\n"
+                " [yellow]• ARTIFACTS[/]: Local files\n"
+                " [red]• LIVE[/]: Bounded authorized\n\n"
+                f"[bold green]Authorized Targets ({len(scopes)}):[/]\n"
+                f"{scope_lines}\n\n"
+                "[bold red]Forbidden Boundaries:[/]\n"
+                " - *.gov, *.mil\n"
+            )
+            self.query_one("#scope-policy-panel", Static).update(text)
+        except Exception:
+            pass
+
     def add_finding(self, finding: Dict[str, Any]):
         try:
             f_log = self.query_one("#findings-log", RichLog)
-            sev = finding.get("severity", "MEDIUM")
+            sev = str(finding.get("severity", "MEDIUM")).upper()
+            cvss = finding.get("cvss_score", finding.get("cvss", "N/A"))
             color = {"CRITICAL": "red", "HIGH": "bright_red", "MEDIUM": "yellow", "LOW": "green"}.get(sev, "white")
             line = (
                 f"[{color} bold][{sev}][/] [bold]{finding.get('id', 'FIND')}[/]: {finding.get('title')}\n"
-                f"CVSS: {finding.get('cvss', 'N/A')} | CWE: {finding.get('cwe', 'N/A')}\n"
+                f"CVSS: {cvss} | CWE: {finding.get('cwe', 'N/A')}\n"
             )
             f_log.write(line)
         except Exception:

@@ -8,12 +8,82 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from langchain_core.tools import tool
+
+from ..browser import BrowserCapture, BrowserUnavailable
+from ..policy import ApprovalLedger, BudgetTracker, decide, system_resolver
+from ..sandbox import clean_env, rlimit_preexec, wrap_command
+from .runtime import get_security_context
+
+SENSITIVE_PATH_MARKERS = (
+    "/.ssh/",
+    "/.aws/",
+    "/.gnupg/",
+    "/.kube/",
+    "/.netrc",
+    "/.docker/config.json",
+    "/etc/shadow",
+    "/etc/sudoers",
+    "/etc/master.passwd",
+    "/.scopeforge/providers.yaml",
+)
+
+IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".turbo", "dist", "build"}
+
+
+def _is_within(child: Path, root: Path) -> bool:
+    try:
+        child.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_workspace_path(file_path: str, *, write: bool = False) -> Tuple[bool, Path, str]:
+    """Validate path against sensitive credential files and (for writes) workspace roots."""
+    if not file_path or "\x00" in str(file_path):
+        return False, Path("."), "Invalid or empty file path."
+    try:
+        expanded = Path(os.path.expanduser(str(file_path)))
+        resolved = expanded.resolve()
+    except OSError as exc:
+        return False, Path("."), f"Unresolvable path '{file_path}': {exc}"
+
+    norm = "/" + str(resolved).lstrip("/").lower()
+    raw_norm = "/" + str(expanded).lstrip("/").lower()
+    for candidate in (norm, raw_norm):
+        for marker in SENSITIVE_PATH_MARKERS:
+            if marker in candidate or candidate.endswith(marker.rstrip("/")):
+                return False, resolved, f"Path '{file_path}' blocked by credential/config boundary ({marker.strip('/')})."
+
+    if write:
+        if "/.git/hooks/" in norm or norm.endswith("/.git/config"):
+            return False, resolved, "Modifying .git/config or .git/hooks is forbidden."
+        ctx = get_security_context()
+        allowed_roots = [
+            Path.cwd().resolve(),
+            Path(tempfile.gettempdir()).resolve(),
+            Path("/tmp").resolve() if Path("/tmp").exists() else Path("/tmp"),
+            Path("/private/tmp").resolve() if Path("/private/tmp").exists() else Path("/private/tmp"),
+            Path("/private/var/folders").resolve() if Path("/private/var/folders").exists() else Path("/private/var/folders"),
+        ]
+        if ctx is not None and ctx.workspace:
+            allowed_roots.append(Path(ctx.workspace).resolve())
+        if not any(_is_within(resolved, root) for root in allowed_roots):
+            return (
+                False,
+                resolved,
+                f"Write outside authorized workspace/temp roots blocked: {resolved}",
+            )
+
+    return True, resolved, ""
 
 
 @tool
@@ -24,7 +94,9 @@ def view_file(file_path: str, start_line: int = 1, end_line: int = 100) -> str:
         start_line: 1-indexed start line number (default 1).
         end_line: 1-indexed end line number (default 100, max 250 per call for safe context management).
     """
-    path = Path(file_path).resolve()
+    ok_path, path, path_err = _validate_workspace_path(file_path, write=False)
+    if not ok_path:
+        return json.dumps({"error": path_err, "file": file_path})
     if not path.exists():
         return json.dumps({"error": f"File not found: {file_path}"})
     if not path.is_file():
@@ -61,14 +133,22 @@ def view_file(file_path: str, start_line: int = 1, end_line: int = 100) -> str:
 
 
 @tool
-def edit_file(file_path: str, target_content: str, replacement_content: str) -> str:
+def edit_file(
+    file_path: str,
+    target_content: str,
+    replacement_content: str,
+    replace_all: bool = False,
+) -> str:
     """Perform a surgical search-and-replace modification on an existing file.
     Args:
         file_path: Path to the file to edit.
         target_content: Exact string or block of code to find and replace.
         replacement_content: Replacement text.
+        replace_all: Replace every occurrence when True; otherwise requires a unique match.
     """
-    path = Path(file_path).resolve()
+    ok_path, path, path_err = _validate_workspace_path(file_path, write=True)
+    if not ok_path:
+        return json.dumps({"error": path_err, "file": file_path})
     if not path.exists() or not path.is_file():
         return json.dumps({"error": f"File not found: {file_path}"})
 
@@ -82,20 +162,25 @@ def edit_file(file_path: str, target_content: str, replacement_content: str) -> 
                 "error": "Target content not found in file. Ensure exact matching whitespace and indentation.",
                 "file": str(path),
             })
-        if occurrences > 1:
+        if occurrences > 1 and not replace_all:
             return json.dumps({
-                "error": f"Target content is ambiguous (found {occurrences} occurrences). Provide more surrounding context.",
+                "error": f"Target content is ambiguous (found {occurrences} occurrences). Provide more surrounding context or set replace_all=True.",
                 "file": str(path),
             })
 
-        new_data = data.replace(target_content, replacement_content, 1)
+        count_applied = occurrences if replace_all else 1
+        new_data = data.replace(target_content, replacement_content) if replace_all else data.replace(target_content, replacement_content, 1)
         with open(path, "w", encoding="utf-8") as f:
             f.write(new_data)
 
+        first_idx = new_data.find(replacement_content)
+        start_ln = new_data[:first_idx].count("\n") + 1 if first_idx >= 0 else 1
         return json.dumps({
             "status": "SUCCESS",
             "file": str(path),
-            "message": "Successfully replaced targeted content chunk.",
+            "replacements": count_applied,
+            "first_line": start_ln,
+            "message": f"Successfully replaced {count_applied} occurrence(s).",
         }, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Failed editing file: {e}"})
@@ -119,7 +204,9 @@ def write_file(
         chunk_index: 0-indexed sequence number if writing multi-part content (default 0).
         total_chunks: Expected total number of chunks (default 1).
     """
-    path = Path(file_path).resolve()
+    ok_path, path, path_err = _validate_workspace_path(file_path, write=True)
+    if not ok_path:
+        return json.dumps({"error": path_err, "file": file_path})
     if path.exists() and not overwrite and not append and chunk_index == 0:
         return json.dumps({"error": f"File already exists and overwrite is set to False: {file_path}"})
 
@@ -153,7 +240,9 @@ def append_file(file_path: str, content: str) -> str:
         file_path: Path to the target file.
         content: Chunk of text or markdown content to append.
     """
-    path = Path(file_path).resolve()
+    ok_path, path, path_err = _validate_workspace_path(file_path, write=True)
+    if not ok_path:
+        return json.dumps({"error": path_err, "file": file_path})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
@@ -185,7 +274,9 @@ def store_large_file(
         total_chunks: Expected total number of chunks (default 1).
         mode: 'write' (overwrite on chunk 0, append thereafter) or 'append' (always append).
     """
-    path = Path(file_path).resolve()
+    ok_path, path, path_err = _validate_workspace_path(file_path, write=True)
+    if not ok_path:
+        return json.dumps({"error": path_err, "file": file_path})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         file_mode = "a" if (mode == "append" or chunk_index > 0) else "w"
@@ -241,15 +332,26 @@ def glob_files(pattern: str = "*", directory: str = ".") -> str:
 
 
 @tool
-def grep_search(query: str, directory: str = ".", file_pattern: str = "*", case_sensitive: bool = False) -> str:
-    """Search for text or regex pattern across files in a directory.
+def grep_search(
+    query: str,
+    directory: str = ".",
+    file_pattern: str = "*",
+    case_sensitive: bool = False,
+    context_lines: int = 0,
+    max_results: int = 60,
+) -> str:
+    """Search for text or regex pattern across files in a directory with optional context lines.
     Args:
         query: Regex or string query to search for.
         directory: Root directory for the search (default current directory).
         file_pattern: Filename filter pattern (default '*').
         case_sensitive: Whether match should be case-sensitive.
+        context_lines: Number of lines before/after each match to include (0-5).
+        max_results: Maximum matches to return (1-200).
     """
-    base = Path(directory).resolve()
+    ok_dir, base, dir_err = _validate_workspace_path(directory, write=False)
+    if not ok_dir:
+        return json.dumps({"error": dir_err})
     if not base.exists() or not base.is_dir():
         return json.dumps({"error": f"Directory not found: {directory}"})
 
@@ -259,29 +361,51 @@ def grep_search(query: str, directory: str = ".", file_pattern: str = "*", case_
     except re.error as e:
         return json.dumps({"error": f"Invalid regex query '{query}': {e}"})
 
-    ignored = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".turbo", "dist", "build"}
+    ctx_n = max(0, min(5, int(context_lines)))
+    cap = max(1, min(200, int(max_results)))
     matches: List[Dict[str, Any]] = []
 
     try:
         for p in base.glob(f"**/{file_pattern}"):
-            if any(part in ignored for part in p.parts):
+            if any(part in IGNORED_DIRS for part in p.parts):
                 continue
             if not p.is_file():
                 continue
+            ok_p, _, _ = _validate_workspace_path(str(p), write=False)
+            if not ok_p:
+                continue
             try:
+                raw_head = p.read_bytes()[:1024]
+                if b"\x00" in raw_head:
+                    continue
                 with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                    for idx, line in enumerate(f, start=1):
-                        if regex.search(line):
-                            matches.append({
-                                "file": str(p.relative_to(base)),
-                                "line": idx,
-                                "match": line.strip()[:150],
-                            })
-                            if len(matches) >= 60:
-                                break
+                    lines = f.readlines() if ctx_n > 0 else f
+                    if ctx_n > 0:
+                        for idx, line in enumerate(lines, start=1):
+                            if regex.search(line):
+                                start_c = max(0, idx - 1 - ctx_n)
+                                end_c = min(len(lines), idx + ctx_n)
+                                matches.append({
+                                    "file": str(p.relative_to(base)),
+                                    "line": idx,
+                                    "match": line.strip()[:150],
+                                    "context": [f"{i + 1}: {lines[i].rstrip()[:140]}" for i in range(start_c, end_c)],
+                                })
+                                if len(matches) >= cap:
+                                    break
+                    else:
+                        for idx, line in enumerate(lines, start=1):
+                            if regex.search(line):
+                                matches.append({
+                                    "file": str(p.relative_to(base)),
+                                    "line": idx,
+                                    "match": line.strip()[:150],
+                                })
+                                if len(matches) >= cap:
+                                    break
             except Exception:
                 continue
-            if len(matches) >= 60:
+            if len(matches) >= cap:
                 break
 
         return json.dumps({
@@ -363,43 +487,65 @@ def bash_cli(command: str, timeout: int = 120, output_file: Optional[str] = None
             }, indent=2)
 
     try:
-        env = os.environ.copy()
-        env["STREAMLIT_SERVER_HEADLESS"] = "true"
-        env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
-        env["CI"] = "true"
-        env["PYTHONUNBUFFERED"] = "1"
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            start_new_session=True if hasattr(os, "setsid") else False,
+        ctx = get_security_context()
+        allow_network = bool(ctx is None or ctx.mode == "live")
+        workspace = ctx.workspace if ctx else Path.cwd()
+        env = clean_env(
+            {
+                "STREAMLIT_SERVER_HEADLESS": "true",
+                "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false",
+                "CI": "true",
+            },
+            preserve_workspace_env=True,
+        )
+        shell_argv, profile_path = wrap_command(
+            ["/bin/sh", "-c", command] if os.name == "posix" else [command],
+            workspace=workspace,
+            allow_network=allow_network,
         )
         try:
-            stdout_data, stderr_data = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            if hasattr(os, "killpg") and hasattr(os, "getpgid"):
-                try:
-                    os.killpg(os.getpgid(proc.pid), 9)
-                except Exception:
+            proc = subprocess.Popen(
+                shell_argv if os.name == "posix" else command,
+                shell=(os.name != "posix"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+                cwd=str(workspace),
+                start_new_session=True if hasattr(os, "setsid") else False,
+                preexec_fn=rlimit_preexec(max_cpu_s=max(30, int(timeout))),
+            )
+            try:
+                stdout_data, stderr_data = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if hasattr(os, "killpg") and hasattr(os, "getpgid"):
+                    try:
+                        os.killpg(os.getpgid(proc.pid), 9)
+                    except Exception:
+                        proc.kill()
+                else:
                     proc.kill()
-            else:
-                proc.kill()
-            stdout_data, stderr_data = proc.communicate()
-            return json.dumps({
-                "error": f"Command timed out after {timeout} seconds: {command}",
-                "command": command,
-                "success": False,
-            }, indent=2)
+                stdout_data, stderr_data = proc.communicate()
+                return json.dumps({
+                    "error": f"Command timed out after {timeout} seconds: {command}",
+                    "command": command,
+                    "success": False,
+                }, indent=2)
+        finally:
+            if profile_path and Path(profile_path).exists():
+                try:
+                    os.unlink(profile_path)
+                except OSError:
+                    pass
 
         out_clean = stdout_data.strip() if stdout_data else ""
         err_clean = stderr_data.strip() if stderr_data else ""
 
         # Direct disk output capture strategy
         if output_file:
-            out_path = Path(output_file).resolve()
+            ok_out, out_path, out_err = _validate_workspace_path(output_file, write=True)
+            if not ok_out:
+                return json.dumps({"error": out_err, "command": command, "success": False}, indent=2)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with open(out_path, "w", encoding="utf-8") as f:
                 f.write(stdout_data or "")
@@ -560,47 +706,91 @@ def capture_screenshot(url: str, output_file: str, full_page: bool = True, timeo
     Never fabricate success: if the browser extra is missing or navigation
     fails, returns success=False with an actionable error.
     """
-    out = Path(output_file).expanduser()
+    ok_shot, out, shot_err = _validate_workspace_path(output_file, write=True)
+    if not ok_shot:
+        return json.dumps({"success": False, "error": shot_err, "url": url, "output_file": output_file}, indent=2)
     if out.suffix.lower() != ".png":
         return json.dumps({"success": False, "error": "output_file must end with .png", "output_file": str(out)}, indent=2)
+
+    ctx = get_security_context()
     try:
-        from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
-    except ImportError:
+        if ctx is not None and ctx.policy is not None:
+            import asyncio
+
+            def _decide_nav(action):
+                return decide(
+                    action,
+                    ctx.policy,
+                    resolver=system_resolver,
+                    budgets=ctx.budgets,
+                    approvals=ctx.approvals,
+                )
+
+            cap = BrowserCapture(headless=True)
+
+            async def _run_cap():
+                return await cap.capture(
+                    url,
+                    decide_fn=_decide_nav,
+                    timeout_ms=timeout,
+                    output_file=str(out),
+                    full_page=full_page,
+                )
+
+            try:
+                asyncio.get_running_loop()
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    res = pool.submit(lambda: asyncio.run(_run_cap())).result(timeout=max(5.0, timeout / 1000.0 + 10.0))
+            except RuntimeError:
+                res = asyncio.run(_run_cap())
+
+            if not res.get("navigated"):
+                return json.dumps({
+                    "success": False,
+                    "error": f"Blocked by browser policy gate: {'; '.join(res.get('reasons', []))}",
+                    "url": url,
+                    "output_file": str(out),
+                }, indent=2)
+        else:
+            from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
+
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page(viewport={"width": 1920, "height": 1080})
+                    page.goto(url, timeout=timeout)
+                    page.screenshot(path=str(out), full_page=full_page)
+                finally:
+                    browser.close()
+    except (ImportError, BrowserUnavailable):
         return json.dumps({
             "success": False,
             "error": "browser capture needs the opt-in extra: `uv sync --extra browser` (playwright not installed). No file was written.",
             "url": url,
             "output_file": str(out),
         }, indent=2)
-    try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            try:
-                page = browser.new_page(viewport={"width": 1920, "height": 1080})
-                page.goto(url, timeout=timeout)
-                page.screenshot(path=str(out), full_page=full_page)
-            finally:
-                browser.close()
-        if not out.exists():
-            return json.dumps({"success": False, "error": "screenshot command returned but file missing", "output_file": str(out)}, indent=2)
-        size = out.stat().st_size
-        # Minimal PNG magic check, no external `file` dependency
-        magic_ok = False
-        try:
-            with open(out, "rb") as f:
-                magic_ok = f.read(8) == b"\x89PNG\r\n\x1a\n"
-        except Exception:
-            magic_ok = False
-        return json.dumps({
-            "success": True if (size > 0 and magic_ok) else False,
-            "url": url,
-            "output_file": str(out),
-            "file_size": size,
-            "png_magic_ok": magic_ok,
-        }, indent=2)
     except Exception as e:
         return json.dumps({"success": False, "error": f"screenshot failed: {e}", "url": url, "output_file": str(out)}, indent=2)
+
+    if not out.exists():
+        return json.dumps({"success": False, "error": "screenshot command returned but file missing", "output_file": str(out)}, indent=2)
+    size = out.stat().st_size
+    magic_ok = False
+    try:
+        with open(out, "rb") as f:
+            magic_ok = f.read(8) == b"\x89PNG\r\n\x1a\n"
+    except Exception:
+        magic_ok = False
+    return json.dumps({
+        "success": bool(size > 0 and magic_ok),
+        "url": url,
+        "output_file": str(out),
+        "file_size": size,
+        "png_magic_ok": magic_ok,
+    }, indent=2)
 
 
 ALL_CODE_TOOLS = [

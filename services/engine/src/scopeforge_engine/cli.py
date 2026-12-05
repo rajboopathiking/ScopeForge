@@ -39,10 +39,12 @@ from .a2a.protocol import A2AIntent
 from .agents.graph import MultiAgentSecOpsOrchestrator, _clean_tool_call_text
 from .config.loader import ScopeGateConfig
 from .llm_providers.manager import ProviderManager
+from .llm_providers.models import ProviderType
 from .mcp_bridge import MCPBridge
 from .middleware.base import ToolApprovalRequest
 from .middleware.pipeline import MiddlewarePipeline, create_default_pipeline
 from .rag.engine import LlamaSecRAG
+from .sandbox import sandbox_status
 from .skills.manager import SkillManager
 from .wiki.store import SecWiki
 
@@ -335,11 +337,11 @@ class ScopeForgeCLI:
         # 2. ScopeGate & Pipeline Configuration
         gate_cfg = ScopeGateConfig.load()
         if scope:
-            self.current_scope = scope
+            self.current_scope = list(scope)
         elif gate_cfg.scopes:
-            self.current_scope = gate_cfg.scopes
+            self.current_scope = list(gate_cfg.scopes)
         else:
-            self.current_scope = ["authorized.example", "*.example.com", "localhost"]
+            self.current_scope = []
 
         self.pipeline = create_default_pipeline(
             mode=self.sec_mode,
@@ -743,14 +745,21 @@ class ScopeForgeCLI:
                 new_msgs = state["messages"][-2:]
                 if len(self.chat_history) < 2 or self.chat_history[-2:] != new_msgs:
                     self.chat_history.extend(new_msgs)
-                    if len(self.chat_history) > 10:
-                        self.chat_history = self.chat_history[-10:]
+                    if len(self.chat_history) > 20:
+                        self.chat_history = self.chat_history[-20:]
 
-            # Stats summary in modern status bar
+            # Real provider usage when reported, fallback conservative estimate
             elapsed = time.time() - start_time
-            turn_tokens = max(1, len(prompt) // 4) + 350
+            tu = state.get("token_usage") or {}
+            reported_tokens = int(tu.get("input_tokens", 0)) + int(tu.get("output_tokens", 0))
+            turn_tokens = reported_tokens if reported_tokens > 0 else (max(1, len(prompt) // 4) + 350)
             self.total_tokens += turn_tokens
-            turn_cost = 0.001 if "free" in self.provider_mgr.active_provider_name else 0.003
+            if "free" in self.provider_mgr.active_provider_name or "mock" in self.provider_mgr.active_provider_name:
+                turn_cost = 0.0
+            else:
+                turn_cost = (int(tu.get("input_tokens", 0)) * 3.0 + int(tu.get("output_tokens", 0)) * 15.0) / 1_000_000.0
+                if turn_cost == 0.0:
+                    turn_cost = 0.003
             self.estimated_cost += turn_cost
 
             mode_color = {
@@ -836,11 +845,14 @@ class ScopeForgeCLI:
             else:
                 target = args[0].strip()
                 gate = self.pipeline.get_scope_gate()
-                if gate:
-                    gate.add_scope(target)
-                if target not in self.current_scope:
-                    self.current_scope.append(target)
-                self.console.print(f"[dim green]✓ Added target to authorized scopes:[/] [bold yellow]{target}[/]")
+                try:
+                    if gate:
+                        gate.add_scope(target)
+                    if target not in self.current_scope:
+                        self.current_scope.append(target)
+                    self.console.print(f"[dim green]✓ Added target to authorized scopes:[/] [bold yellow]{target}[/]")
+                except ValueError as exc:
+                    self.console.print(f"[bold red]✗ Rejected scope:[/] {exc}")
 
         elif cmd == "/agent":
             if not args:
@@ -1378,9 +1390,18 @@ class ScopeForgeCLI:
         # RAG
         table.add_row(
             "Memory",
-            "LlamaSecRAG",
+            "FTS5 / BM25 RAG",
             "[bold green]● ONLINE[/]",
             f"{len(self.rag.documents)} cybersecurity knowledge chunks indexed",
+        )
+        # OS Sandbox
+        sb = sandbox_status()
+        sb_badge = "[bold green]● ENFORCED[/]" if sb["os_enforced"] else "[bold yellow]● RLIMIT/CLEAN-ENV[/]"
+        table.add_row(
+            "Sandbox",
+            f"Subprocess ({sb['platform']})",
+            sb_badge,
+            f"backend={sb['backend']} (clean_env + resource caps active)",
         )
 
         self.console.print()

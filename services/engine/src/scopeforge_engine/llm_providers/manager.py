@@ -179,7 +179,8 @@ class ProviderManager:
                     self.active_provider_name = active
                     self._has_persisted_active = True
 
-                # Propagate discovered valid keys across same provider type & os.environ
+                # Propagate discovered valid keys across same provider type in-memory only
+                # (never export YAML secrets into process-wide os.environ where child shells inherit them).
                 known_keys = {}
                 for p in self.providers.values():
                     if p.api_key:
@@ -187,16 +188,6 @@ class ProviderManager:
                         p.api_key = clean_k
                         if clean_k:
                             known_keys.setdefault(p.provider, clean_k)
-
-                for ptype, key in known_keys.items():
-                    if ptype == ProviderType.OPENROUTER and not os.getenv("OPENROUTER_API_KEY"):
-                        os.environ["OPENROUTER_API_KEY"] = key
-                    elif ptype == ProviderType.OPENAI and not os.getenv("OPENAI_API_KEY"):
-                        os.environ["OPENAI_API_KEY"] = key
-                    elif ptype == ProviderType.ANTHROPIC and not os.getenv("ANTHROPIC_API_KEY"):
-                        os.environ["ANTHROPIC_API_KEY"] = key
-                    elif ptype == ProviderType.GROQ and not os.getenv("GROQ_API_KEY"):
-                        os.environ["GROQ_API_KEY"] = key
 
                 for p in self.providers.values():
                     if not p.api_key and p.provider in known_keys:

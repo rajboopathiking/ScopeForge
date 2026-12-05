@@ -80,10 +80,15 @@ async def test_tui_slash_copy_and_paste_commands(tmp_path: Path):
         await pilot.pause()
         assert "# ScopeForge Session Transcript" in pilot.app.clipboard
 
-        # 5. Test /copy findings
+        # 5. Test /copy findings (honest empty state first, then populated finding)
         pilot.app.handle_user_input("/copy findings")
         await pilot.pause()
-        assert "FIND-001" in pilot.app.clipboard
+        assert "No validated findings recorded yet" in pilot.app.clipboard
+
+        pilot.app.session_findings.append({"id": "SF-001", "severity": "HIGH", "title": "Cross-Tenant IDOR"})
+        pilot.app.handle_user_input("/copy findings")
+        await pilot.pause()
+        assert "Cross-Tenant IDOR" in pilot.app.clipboard
 
         # 6. Test F6 action (copy last response)
         chat.add_agent_message("Supervisor", "New findings: CVE-2024-12345 verified.")

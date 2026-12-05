@@ -85,8 +85,12 @@ def test_custom_provider_normalization_and_deduplication():
 
 
 def test_scopegate_middleware():
-    gate = ScopeGateMiddleware(authorized_scopes=["authorized.example"], mode="plan")
-    
+    gate = ScopeGateMiddleware(
+        authorized_scopes=["authorized.example"],
+        mode="plan",
+        resolver=lambda _h: ["93.184.215.14"],
+    )
+
     # In plan mode, network tools must be rejected
     proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "authorized.example"}, {})
     assert not proceed
@@ -100,7 +104,7 @@ def test_scopegate_middleware():
     # Out of scope target must be rejected
     proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "unauthorized.badsite.com"}, {})
     assert not proceed
-    assert "NOT in authorized scope" in reason
+    assert "not in included scope" in reason.lower() or "blocked" in reason.lower()
 
 
 def test_redaction_middleware():
@@ -111,32 +115,45 @@ def test_redaction_middleware():
     assert "[REDACTED" in cleaned
 
 
-def test_sec_tools():
-    # Recon tool
-    res = recon_port_scan.invoke({"target": "authorized.example", "ports": "80,443"})
-    data = json.loads(res)
-    assert data["target"] == "authorized.example"
+def test_sec_tools(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
 
-    # SAST tool
-    code = "query = f'SELECT * FROM accounts WHERE id = {user_id}'"
+    # Recon tool fails closed cleanly when target unresolvable or not localhost/in-scope
+    res = recon_port_scan.invoke({"target": "127.0.0.1", "ports": "65432"})
+    data = json.loads(res)
+    assert data["target"] == "127.0.0.1"
+    assert data["status"] == "COMPLETED"
+
+    # SAST tool (AST + multi-line + secret redaction)
+    code = "query = f'SELECT * FROM accounts WHERE id = {user_id}'\ncursor.execute(query)"
     sast_res = sast_code_audit.invoke({"code_snippet_or_file": code})
     sast_data = json.loads(sast_res)
     assert sast_data["findings_count"] > 0
-    assert "SQL Injection" in sast_data["findings"][0]["title"]
+    assert any("SQL" in f["title"] for f in sast_data["findings"])
 
-    # CVE tool
+    # CVE tool (mocked OSV lookup, zero hardcoded 5-CVE list)
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"summary": "PAN-OS command injection", "aliases": ["CVE-2024-3400"], "severity": []}
+    mock_client = MagicMock()
+    mock_client.__enter__ = MagicMock(return_value=mock_client)
+    mock_client.__exit__ = MagicMock(return_value=False)
+    mock_client.get.return_value = mock_resp
+    monkeypatch.setattr("scopeforge_engine.sec_tools.tools.CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr("scopeforge_engine.sec_tools.tools.httpx.Client", lambda **kw: mock_client)
     cve_res = cve_advisory_search.invoke({"query": "CVE-2024-3400"})
     cve_data = json.loads(cve_res)
-    assert cve_data["results_count"] > 0
+    assert cve_data["results_count"] == 1
+    assert cve_data["source"] == "osv.dev"
 
-    # PoC tool
+    # PoC tool refuses identical baseline/variant instead of auto-confirming
     poc_res = falsifiable_poc_runner.invoke({
         "hypothesis": "Header reflection vulnerability",
-        "target": "authorized.example",
+        "target": "http://127.0.0.1:65432/test",
         "payload_type": "header_reflection",
     })
     poc_data = json.loads(poc_res)
-    assert "CONFIRMED" in poc_data["verdict"]
+    assert poc_data["verdict"] == "inconclusive"
 
 
 def test_llama_rag():
@@ -459,8 +476,9 @@ async def test_interactive_model_config_modal():
         assert pilot.app.provider_mgr.active_provider_name == "openrouter-free"
 
 
-def test_bash_cli_and_google_web_search_tools():
+def test_bash_cli_and_google_web_search_tools(monkeypatch):
     """Verify bash_cli sandbox execution, dangerous pattern guards, and google_web_search."""
+    from unittest.mock import MagicMock
     from scopeforge_engine.sec_tools import bash_cli, google_web_search
 
     # 1. Test bash_cli success
@@ -474,25 +492,40 @@ def test_bash_cli_and_google_web_search_tools():
     assert res_blocked.get("success") is False
     assert "dangerous" in res_blocked.get("error").lower()
 
-    # 3. Test google_web_search live returns results
+    # 3. Test google_web_search via mocked DuckDuckGo HTML response (hermetic offline test)
+    fake_html = b'<a class="result__a" href="https://docs.python.org/3/">Python Docs</a><a class="result__snippet">Official Python documentation.</a>'
+    fake_resp = MagicMock()
+    fake_resp.__enter__ = MagicMock(return_value=fake_resp)
+    fake_resp.__exit__ = MagicMock(return_value=False)
+    fake_resp.read.return_value = fake_html
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: fake_resp)
+
     res_search = json.loads(google_web_search.invoke({"query": "python", "max_results": 3}))
     assert res_search.get("results_count") > 0
     assert len(res_search.get("results")) > 0
     first_hit = res_search.get("results")[0]
-    assert "title" in first_hit
-    assert "url" in first_hit
+    assert first_hit["title"] == "Python Docs"
+    assert first_hit["url"] == "https://docs.python.org/3/"
 
 
 @pytest.mark.asyncio
-async def test_commercial_tui_slash_commands_and_routing():
+async def test_commercial_tui_slash_commands_and_routing(monkeypatch):
     """Verify $ <cmd> prefix, /search, /bash, /mcp tools, and DevAgent routing."""
-    from textual.widgets import RichLog
+    from unittest.mock import MagicMock
     from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
     from scopeforge_engine.tui.app import ScopeForgeTUIApp
     from scopeforge_engine.tui.widgets.chat_log import ChatStream
 
+    fake_html = b'<a class="result__a" href="https://fastapi.tiangolo.com/">FastAPI</a><a class="result__snippet">Fast Python framework.</a>'
+    fake_resp = MagicMock()
+    fake_resp.__enter__ = MagicMock(return_value=fake_resp)
+    fake_resp.__exit__ = MagicMock(return_value=False)
+    fake_resp.read.return_value = fake_html
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: fake_resp)
+
     # 1. Test Orchestrator DevAgent routing for web search and bash
     orchestrator = MultiAgentSecOpsOrchestrator()
+    orchestrator.provider_mgr.set_active_provider("mock-secops")
     search_state = await orchestrator.run("search the web for fast python frameworks")
     assert search_state["active_agent"] == "dev"
     assert "Web Search Results" in search_state["messages"][-1].content or "Search" in search_state["messages"][-1].content
@@ -614,6 +647,7 @@ def test_clipboard_duplicate_paste_prevention():
 
 def test_orchestrator_subagent_and_a2a_tools():
     orchestrator = MultiAgentSecOpsOrchestrator()
+    orchestrator.provider_mgr.set_active_provider("mock-secops")
     tools = orchestrator._get_orchestrator_tools()
     tool_map = {t.name: t for t in tools}
 
@@ -624,15 +658,24 @@ def test_orchestrator_subagent_and_a2a_tools():
     assert "list_skills" in tool_map
     assert "add_mcp_server" in tool_map
     assert "list_mcp_servers" in tool_map
+    # Security fix: LLM must never be able to expand its own ScopeGate allowlist
+    assert "add_authorized_scope" not in tool_map
 
-    # Test invoke_subagent for recon
+    # Test invoke_subagent for recon (blocked cleanly when out-of-scope, emits A2A handover)
     recon_res = tool_map["invoke_subagent"].invoke({"agent_name": "recon", "task": "scan scanme.org"})
     assert "[ReconAgent Results" in recon_res
     history = orchestrator.a2a_bus.get_history(5)
     assert any(m.sender == "Supervisor" and m.recipient == "ReconAgent" for m in history)
     assert any(m.sender == "ReconAgent" and m.recipient == "Supervisor" for m in history)
 
-    # Test invoke_subagent for dev
+    # Test invoke_subagent for dev: fails closed without approval_callback, runs once operator approves
+    blocked_dev_res = tool_map["invoke_subagent"].invoke({"agent_name": "dev", "task": "run command echo 'agent harness test'"})
+    assert "ApprovalGate" in blocked_dev_res
+
+    from scopeforge_engine.middleware.approval import ApprovalGateMiddleware
+    gate_approval = orchestrator.pipeline.get_middleware(ApprovalGateMiddleware)
+    assert gate_approval is not None
+    gate_approval.approval_callback = lambda _req: True
     dev_res = tool_map["invoke_subagent"].invoke({"agent_name": "dev", "task": "run command echo 'agent harness test'"})
     assert "agent harness test" in dev_res
 
@@ -781,10 +824,10 @@ def test_dynamic_scopegate_and_config_loader(tmp_path):
     from scopeforge_engine.middleware.pipeline import create_default_pipeline
     from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
 
-    # 1. Test ScopeGateConfig defaults
+    # 1. Test ScopeGateConfig defaults (fail-closed: empty scope by default)
     cfg = ScopeGateConfig()
     assert cfg.mode == "plan"
-    assert "localhost" in cfg.scopes
+    assert cfg.scopes == []
 
     # 2. Test ScopeGateConfig from custom file
     custom_cfg_file = tmp_path / "scopegate.json"
@@ -812,39 +855,55 @@ def test_dynamic_scopegate_and_config_loader(tmp_path):
     assert "staging.internal.net" in msg
     assert "staging.internal.net" in gate.authorized_scopes
 
-    # Verify default allowlist entries
+    # Fail-closed default allowlist: empty until explicitly configured
     default_gate = ScopeGateMiddleware()
-    assert "thangarasusamayal.vercel.app" in default_gate.authorized_scopes
-    assert "pentest-ground.com" in default_gate.authorized_scopes
+    assert default_gate.authorized_scopes == set()
 
 
 def test_dynamic_scope_adaptation_and_large_file_strategies(tmp_path):
-    """Verify dynamic scope adaptation, domain hierarchy, and large file chunking strategies."""
+    """Verify explicit-only scope enforcement, fail-closed prompt boundary, and large file chunking strategies."""
     import json
     from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
     from scopeforge_engine.sec_tools.code_tools import append_file, bash_cli, store_large_file, view_file, write_file
 
-    # 1. Dynamic Subdomain Hierarchy Adaptation
-    gate = ScopeGateMiddleware(authorized_scopes=["pentest-ground.com"], mode="live", auto_adapt=True)
+    # 1. Explicit wildcard subdomain works when explicitly configured; prompt text never mutates scope
+    gate = ScopeGateMiddleware(
+        authorized_scopes=["pentest-ground.com", "*.pentest-ground.com"],
+        mode="live",
+        resolver=lambda _h: ["93.184.216.34"],
+    )
     proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "sub.pentest-ground.com"}, {})
     assert proceed
-    assert "sub.pentest-ground.com" in gate.authorized_scopes
+
+    # Reserved/non-routable IP (RFC 5737 TEST-NET-2 198.51.100.10) is rejected unless allow_private
+    rfc_gate = ScopeGateMiddleware(
+        authorized_scopes=["pentest-ground.com"],
+        mode="live",
+        resolver=lambda _h: ["198.51.100.10"],
+    )
+    rfc_ok, rfc_reason, _ = rfc_gate.before_tool("recon_port_scan", {"target": "pentest-ground.com"}, {})
+    assert not rfc_ok
+    assert "private/link-local" in rfc_reason.lower()
 
     # Forbidden pattern still strictly blocked
     proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "portal.bank.gov"}, {})
     assert not proceed
     assert "forbidden" in reason.lower()
 
-    # Mission-based automatic target extraction & adaptation
-    adapted = gate.adapt_to_mission("Scan web perimeter at https://staging.app.io:8080 and api.corp.dev")
-    assert "staging.app.io" in adapted
-    assert "api.corp.dev" in adapted
-    assert "staging.app.io" in gate.authorized_scopes
-    assert "api.corp.dev" in gate.authorized_scopes
+    # Prompt text URLs must NOT be auto-authorized; only explicit_scope is added
+    adapted = gate.adapt_to_mission(
+        "Scan https://unlisted-victim.io:8080 and api.corp.dev",
+        explicit_scope=["staging.pentest-ground.com"],
+    )
+    assert "staging.pentest-ground.com" in adapted
+    assert "unlisted-victim.io" not in gate.authorized_scopes
+    assert "api.corp.dev" not in gate.authorized_scopes
 
     # Command-line target extraction from bash commands
     proceed, reason, _ = gate.before_tool("bash_security_exec", {"command": "curl -I https://pentest-ground.com/api/v1"}, {})
     assert proceed
+    blocked_out, _, _ = gate.before_tool("bash_cli", {"command": "curl -I https://unlisted-victim.io"}, {})
+    assert not blocked_out
 
     # 2. Large File Handling Strategies: write_file, append_file, store_large_file
     test_file = tmp_path / "large_assessment_report.md"
@@ -1392,6 +1451,9 @@ async def test_xml_function_tag_multistep_loop():
 
     orch = MultiAgentSecOpsOrchestrator()
     orch.set_mode("live")
+    approval_gate = orch.pipeline.get_middleware("ApprovalGate")
+    if approval_gate:
+        approval_gate.auto_approve = True
     executed_tools = []
 
     def _mock_bash(command: str) -> str:

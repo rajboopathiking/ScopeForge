@@ -49,7 +49,16 @@ class BrowserCapture:
         check_browser_runtime()
         self.headless = headless
 
-    async def capture(self, url: str, *, decide_fn, timeout_ms: int = 15000) -> dict[str, Any]:
+    async def capture(
+        self,
+        url: str,
+        *,
+        decide_fn,
+        timeout_ms: int = 15000,
+        output_file: str | None = None,
+        full_page: bool = False,
+    ) -> dict[str, Any]:
+        from pathlib import Path
         from playwright.async_api import async_playwright  # type: ignore[import-not-found]
 
         gate = decide_fn(Action(kind="browser.navigate", method="GET", url=url,
@@ -61,7 +70,7 @@ class BrowserCapture:
             browser = await pw.chromium.launch(headless=self.headless)
             try:
                 context = await browser.new_context()
-                page = await context.new_page()
+                page = await context.new_page(viewport={"width": 1920, "height": 1080})
 
                 async def route_handler(route, request):
                     ok, why = subresource_allowed(request.url, url, decide_fn)
@@ -73,9 +82,14 @@ class BrowserCapture:
 
                 await page.route("**/*", route_handler)
                 await page.goto(url, timeout=timeout_ms)
-                shot = await page.screenshot()
+                if output_file:
+                    out_p = Path(output_file).expanduser()
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    shot = await page.screenshot(path=str(out_p), full_page=full_page)
+                else:
+                    shot = await page.screenshot(full_page=full_page)
                 title = await page.title()
             finally:
                 await browser.close()
         return {"navigated": True, "title": title, "screenshot_bytes": len(shot),
-                "requests": requests}
+                "output_file": output_file, "requests": requests}

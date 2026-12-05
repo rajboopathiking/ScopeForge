@@ -1,4 +1,12 @@
 """Cybersecurity and Developer Tools Package."""
+from .artifact_tools import (
+    ALL_ARTIFACT_TOOLS,
+    diff_security_evidence,
+    map_attack_surface,
+    parse_security_artifact,
+    trace_code_symbols,
+    verify_finding_proof,
+)
 from .code_tools import (
     ALL_CODE_TOOLS,
     append_file,
@@ -26,9 +34,10 @@ from .tools import (
     web_surface_probe,
 )
 
-ALL_SUITE_TOOLS = ALL_CYBER_TOOLS + ALL_CODE_TOOLS
+ALL_SUITE_TOOLS = ALL_CYBER_TOOLS + ALL_CODE_TOOLS + ALL_ARTIFACT_TOOLS
 
 __all__ = [
+    "ALL_ARTIFACT_TOOLS",
     "ALL_CYBER_TOOLS",
     "ALL_CODE_TOOLS",
     "ALL_SUITE_TOOLS",
@@ -39,6 +48,11 @@ __all__ = [
     "falsifiable_poc_runner",
     "evidence_recorder",
     "bash_security_exec",
+    "parse_security_artifact",
+    "diff_security_evidence",
+    "verify_finding_proof",
+    "map_attack_surface",
+    "trace_code_symbols",
     "bash_cli",
     "capture_screenshot",
     "google_web_search",
@@ -53,4 +67,3 @@ __all__ = [
     "git_status_tool",
     "git_commit_tool",
 ]
-

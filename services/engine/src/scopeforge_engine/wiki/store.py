@@ -20,9 +20,7 @@ DEFAULT_PREFERENCES = """# User Preferences & Security Profile
 
 DEFAULT_TARGETS = """# Authorized Engagement Targets
 
-- `authorized.example`: Primary authorized staging domain (Wildcard *.example.com enabled).
-- `localhost`: Local test services (ports 8080, 8443, 3000).
-- `127.0.0.1`: Local loopback interfaces.
+- *No targets authorized by default.* Use `/scope add <target>` or load an authorized engagement policy.
 """
 
 DEFAULT_PLAYBOOKS = """# Security Playbooks & Methodology

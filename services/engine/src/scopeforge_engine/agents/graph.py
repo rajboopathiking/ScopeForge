@@ -7,6 +7,7 @@ import contextvars
 import html
 import json
 import re
+import shutil
 import uuid
 from typing import Any, Callable, Dict, List, Literal, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -77,9 +78,14 @@ def _format_tools_prompt_catalog(tools: List[Any]) -> str:
         "- For website screenshots: call `capture_screenshot` (with url and output_file).",
         "- For network port scans: call `recon_port_scan` (with target and ports).",
         "- For web surface security assessment: call `web_surface_probe` (with url).",
-        "- For SAST static security audit: call `sast_code_audit` (with code_snippet_or_file).",
-        "- For CVE lookup: call `cve_advisory_search` (with query).",
-        "- For verifying vulnerabilities: call `falsifiable_poc_runner` (with hypothesis and target).",
+        "- For static security audit: call `sast_code_audit` (with code_snippet_or_file — file, dir, or snippet).",
+        "- For CVE/lockfile audit: call `cve_advisory_search` (with query or manifest_path).",
+        "- For HAR/Burp/OpenAPI/GraphQL/archive parsing: call `parse_security_artifact` (with file_path).",
+        "- For codebase route, framework, auth-guard & scanner mapping: call `map_attack_surface` (with directory).",
+        "- For symbol definition & cross-file caller/callee tracing: call `trace_code_symbols` (with symbol, directory).",
+        "- For structural evidence diffing: call `diff_security_evidence` (with baseline, variant).",
+        "- For validating finding proof criteria: call `verify_finding_proof` (with case_json).",
+        "- For verifying vulnerabilities with baseline vs variant differential: call `falsifiable_poc_runner` (with hypothesis and target).",
         "- For configuring Model Context Protocol (MCP) servers: call `add_mcp_server` (with name and command).",
         "- For listing configured MCP servers: call `list_mcp_servers()`.",
         "- For installing skill packages from git: call `install_skill` (with repo_url).",
@@ -121,6 +127,8 @@ def _normalize_tool_call(name: str, args: Dict[str, Any], tool_map: Optional[Dic
         "nmap_scan": "recon_port_scan",
         "sast": "sast_code_audit", "code_audit": "sast_code_audit", "sast_scan": "sast_code_audit",
         "security_audit": "sast_code_audit", "static_analysis": "sast_code_audit", "audit_code": "sast_code_audit",
+        "attack_surface": "map_attack_surface", "surface_map": "map_attack_surface", "map_routes": "map_attack_surface",
+        "trace_symbol": "trace_code_symbols", "find_symbol": "trace_code_symbols", "find_references": "trace_code_symbols",
         "cve": "cve_advisory_search", "cve_search": "cve_advisory_search", "cve_lookup": "cve_advisory_search",
         "search_cve": "cve_advisory_search", "advisory_search": "cve_advisory_search",
         "poc": "falsifiable_poc_runner", "run_poc": "falsifiable_poc_runner", "exploit": "falsifiable_poc_runner",
@@ -204,7 +212,7 @@ def _normalize_tool_call(name: str, args: Dict[str, Any], tool_map: Optional[Dic
             break
 
     for k in ("dir", "folder", "path"):
-        if k in norm_args and "directory" not in norm_args and clean_name in ("glob_files", "grep_search"):
+        if k in norm_args and "directory" not in norm_args and clean_name in ("glob_files", "grep_search", "map_attack_surface", "trace_code_symbols"):
             norm_args["directory"] = norm_args.pop(k)
             break
 
@@ -751,8 +759,25 @@ def _claims_file_success(text: str) -> bool:
     return bool(_SUCCESS_CLAIM_RE.search(text or ""))
 
 
-def _compact_context(messages: List[BaseMessage], max_messages: int = 18) -> List[BaseMessage]:
-    """Preserves SystemMessage and initial user goal while compacting intermediate tool turns.
+def _extract_usage(resp: Any) -> Dict[str, int]:
+    """Extract real token usage counts from a LangChain AIMessage when reported."""
+    in_tok = 0
+    out_tok = 0
+    um = getattr(resp, "usage_metadata", None)
+    if isinstance(um, dict):
+        in_tok = int(um.get("input_tokens") or 0)
+        out_tok = int(um.get("output_tokens") or 0)
+    if not (in_tok or out_tok):
+        rm = getattr(resp, "response_metadata", None) or {}
+        tu = rm.get("token_usage") or rm.get("usage") or {}
+        if isinstance(tu, dict):
+            in_tok = int(tu.get("prompt_tokens") or tu.get("input_tokens") or 0)
+            out_tok = int(tu.get("completion_tokens") or tu.get("output_tokens") or 0)
+    return {"input_tokens": in_tok, "output_tokens": out_tok}
+
+
+def _compact_context(messages: List[BaseMessage], max_messages: int = 24) -> List[BaseMessage]:
+    """Preserves SystemMessage, user goal, and structured digest of compacted tool runs.
 
     Ensures OpenAI/Anthropic tool-calling protocol validity:
     - Never leaves an orphaned ToolMessage without its parent AIMessage(tool_calls).
@@ -775,7 +800,7 @@ def _compact_context(messages: List[BaseMessage], max_messages: int = 18) -> Lis
         header_msgs = messages[:1]
         rest_msgs = messages[1:]
 
-    tail_target = max(6, max_messages - len(header_msgs) - 1)
+    tail_target = max(8, max_messages - len(header_msgs) - 1)
     if len(rest_msgs) <= tail_target:
         return messages
 
@@ -786,11 +811,20 @@ def _compact_context(messages: List[BaseMessage], max_messages: int = 18) -> Lis
     if cut_idx >= len(rest_msgs) - 2:
         return messages
 
-    pruned_count = cut_idx
+    pruned = rest_msgs[:cut_idx]
+    pruned_count = len(pruned)
+    tool_digests: List[str] = []
+    for pm in pruned:
+        if isinstance(pm, ToolMessage):
+            t_name = getattr(pm, "name", "tool") or "tool"
+            snippet = " ".join(str(pm.content).splitlines())[:120]
+            tool_digests.append(f"- {t_name}: {snippet}")
+    digest_block = "\n".join(tool_digests[-8:])
+    digest_suffix = f"\nObserved digest:\n{digest_block}" if digest_block else ""
     summary_msg = SystemMessage(
         content=(
             f"[ScopeForge Context Compactor: {pruned_count} earlier intermediate execution steps "
-            f"were compacted to preserve token limits for long-running workflows.]"
+            f"were compacted to preserve token limits for long-running workflows.{digest_suffix}]"
         )
     )
 
@@ -803,8 +837,12 @@ from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
+from ..policy import CapabilityMint
 from ..rag.engine import LlamaSecRAG
+from ..reports import render_closeout
+from ..runs import RunStore
 from ..sec_tools import (
+    ALL_ARTIFACT_TOOLS,
     ALL_CODE_TOOLS,
     ALL_CYBER_TOOLS,
     ALL_SUITE_TOOLS,
@@ -813,6 +851,7 @@ from ..sec_tools import (
     bash_security_exec,
     capture_screenshot,
     cve_advisory_search,
+    diff_security_evidence,
     edit_file,
     evidence_recorder,
     falsifiable_poc_runner,
@@ -822,17 +861,42 @@ from ..sec_tools import (
     glob_files,
     google_web_search,
     grep_search,
+    map_attack_surface,
+    parse_security_artifact,
     recon_port_scan,
     sast_code_audit,
     store_large_file,
+    trace_code_symbols,
+    verify_finding_proof,
     view_file,
     web_surface_probe,
     write_file,
 )
+from ..sec_tools.runtime import SecurityRuntimeContext, use_security_context
 from ..skills.manager import SkillManager
 from ..wiki.store import SecWiki
 from .custom_agent import CustomAgentLoader
 from .state import AgentState
+
+READ_ONLY_PARALLEL_TOOLS = {
+    "view_file",
+    "glob_files",
+    "grep_search",
+    "git_status_tool",
+    "git_diff_tool",
+    "map_attack_surface",
+    "trace_code_symbols",
+    "sast_code_audit",
+    "cve_advisory_search",
+    "parse_security_artifact",
+    "diff_security_evidence",
+    "verify_finding_proof",
+    "list_skills",
+    "list_mcp_servers",
+    "get_scope_status",
+    "wiki_read",
+    "wiki_list",
+}
 
 
 
@@ -857,8 +921,42 @@ class MultiAgentSecOpsOrchestrator:
         self.skill_mgr = skill_manager or SkillManager()
         self.mcp = mcp_bridge or MCPBridge()
         self.custom_loader = CustomAgentLoader()
+        self.mint = CapabilityMint()
+        self.run_store = RunStore(Path(".scopeforge"))
 
         self.graph = self._build_graph()
+
+    @staticmethod
+    def _is_local_provider(cfg: Any) -> bool:
+        prov = getattr(cfg, "provider", None)
+        if prov in (ProviderType.OLLAMA, ProviderType.MOCK, "ollama", "mock"):
+            return True
+        base = (getattr(cfg, "api_base", None) or "").lower()
+        return "localhost" in base or "127.0.0.1" in base
+
+    def _engagement_state_summary(self, state: AgentState) -> str:
+        gate = self.pipeline.get_scope_gate()
+        mode = gate.mode if gate else state.get("mode", "plan")
+        scopes = sorted(gate.authorized_scopes) if gate else list(state.get("scope", []))
+        findings = state.get("findings", [])
+        custom_names = [c.name for c in self.custom_loader.list_agents() if c.enabled]
+        budgets_info = (
+            f"requests_used={gate.budgets.requests_used}" if gate and hasattr(gate, "budgets") else "n/a"
+        )
+        scanners = [
+            name for name in ("semgrep", "bandit", "gitleaks", "trivy", "nmap", "nuclei", "rg")
+            if shutil.which(name)
+        ]
+        return (
+            "[Active Engagement State]\n"
+            f"- ScopeGate Mode: {mode.upper()} (non-live modes enforce zero target egress)\n"
+            f"- Authorized Scopes: {', '.join(scopes) if scopes else '(empty — unknown is denied)'}\n"
+            f"- Session Budgets: {budgets_info}\n"
+            f"- Findings Recorded: {len(findings)}\n"
+            f"- External CLI Scanners Available on PATH: {', '.join(scanners) if scanners else '(none — using built-in AST taint & OSV/lockfile engines)'}\n"
+            f"- Specialist Agents Available: recon, audit, exploit, report, dev"
+            + (f", {', '.join(custom_names)}" if custom_names else "")
+        )
 
     def set_mode(self, mode: str):
         """Change the ScopeGate execution mode ('plan', 'artifacts', 'live')."""
@@ -940,15 +1038,23 @@ class MultiAgentSecOpsOrchestrator:
         return out_str
 
     def _run_subagent(self, agent_name: str, task: str) -> str:
-        """Execute a subagent synchronously, track with A2A protocol, and return its output."""
-        agent_clean = agent_name.lower().strip()
+        """Execute a specialized or custom subagent, record A2A handover, and return output."""
+        raw_name = agent_name.strip()
+        agent_clean = raw_name.lower()
         if agent_clean.endswith("agent"):
             agent_clean = agent_clean[:-5]
 
-        # Publish A2A delegation message
+        custom_cfg = None
+        for ca in self.custom_loader.list_agents():
+            if ca.name.lower() in (raw_name.lower(), f"{agent_clean}agent"):
+                custom_cfg = ca
+                break
+
+        recipient_label = custom_cfg.name if custom_cfg else f"{agent_clean.capitalize()}Agent"
+
         self.a2a_bus.send(
             sender="Supervisor",
-            recipient=f"{agent_clean.capitalize()}Agent",
+            recipient=recipient_label,
             intent=A2AIntent.TASK_DELEGATION,
             payload={"task": task},
         )
@@ -958,45 +1064,112 @@ class MultiAgentSecOpsOrchestrator:
             cb("supervisor", json.dumps({
                 "__type__": "a2a_banner",
                 "sender": "Supervisor",
-                "recipient": f"{agent_clean.capitalize()}Agent",
+                "recipient": recipient_label,
                 "intent": "TASK_DELEGATION",
                 "preview": task[:80],
             }))
 
+        chat_model = self.provider_mgr.get_chat_model()
+        active_cfg = self.provider_mgr.get_active_config()
+        is_mock = (
+            getattr(chat_model, "is_mock", False)
+            or active_cfg.provider == ProviderType.MOCK
+            or "mock" in str(getattr(chat_model, "model_name", "")).lower()
+        )
+
+        # Real LLM subagent execution with isolated context window (including CustomAgentLoader roles)
+        if not is_mock and (custom_cfg is not None or agent_clean in ("recon", "audit", "exploit", "report", "dev")):
+            all_map = {getattr(t, "name", str(t)): t for t in ALL_SUITE_TOOLS}
+            if custom_cfg is not None:
+                role_tools = [all_map[t] for t in custom_cfg.tools if t in all_map] or list(ALL_SUITE_TOOLS)
+                sys_p = custom_cfg.system_prompt + "\nOnly report observed tool outputs; never invent results."
+            elif agent_clean == "recon":
+                role_tools = [recon_port_scan, web_surface_probe, parse_security_artifact, map_attack_surface, trace_code_symbols, evidence_recorder, view_file, glob_files, grep_search]
+                sys_p = "You are ReconAgent. Map authorized endpoints, ports, headers, and artifacts accurately."
+            elif agent_clean == "audit":
+                role_tools = [map_attack_surface, trace_code_symbols, sast_code_audit, cve_advisory_search, parse_security_artifact, diff_security_evidence, verify_finding_proof, view_file, glob_files, grep_search]
+                sys_p = "You are AuditAgent. Map attack surface, trace symbols, run AST taint SAST, dependency/CVE lookup, and artifact auditing with exact file/line citations."
+            elif agent_clean == "exploit":
+                role_tools = [falsifiable_poc_runner, web_surface_probe, parse_security_artifact, diff_security_evidence, verify_finding_proof, trace_code_symbols, evidence_recorder, view_file]
+                sys_p = "You are ExploitAgent. Design and run baseline-vs-one-variable differential tests and evaluate ProofGate."
+            elif agent_clean == "report":
+                role_tools = [verify_finding_proof, evidence_recorder, view_file, write_file] + self.wiki.create_tools()
+                sys_p = "You are ReportAgent. Compile reports exclusively from verified evidence refs and ProofGate results."
+            else:
+                role_tools = list(ALL_CODE_TOOLS) + list(ALL_ARTIFACT_TOOLS)
+                sys_p = "You are DevAgent. Execute workspace code inspection, diffs, edits, and tests accurately."
+
+            sub_state: AgentState = {
+                "messages": [HumanMessage(content=task)],
+                "active_agent": agent_clean,
+                "mode": self.get_current_mode(),
+                "scope": sorted(self.pipeline.get_scope_gate().authorized_scopes) if self.pipeline.get_scope_gate() else [],
+                "findings": [],
+            }
+            sub_coro = self._execute_react_agent_loop(
+                agent_name=recipient_label,
+                system_prompt=sys_p,
+                tools=role_tools,
+                state=sub_state,
+                max_iterations=10,
+            )
+            try:
+                asyncio.get_running_loop()
+                import concurrent.futures
+                import contextvars as _cv
+                _c = _cv.copy_context()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _pool:
+                    sub_res = _pool.submit(_c.run, asyncio.run, sub_coro).result(timeout=120.0)
+            except RuntimeError:
+                sub_res = asyncio.run(sub_coro)
+            output = str(sub_res["messages"][-1].content) if sub_res.get("messages") else "(no subagent output)"
+            if not output.startswith("⚠️ **LLM call failed**"):
+                self.a2a_bus.send(
+                    sender=recipient_label,
+                    recipient="Supervisor",
+                    intent=A2AIntent.TASK_RESULT,
+                    payload={"task": task, "status": "COMPLETED", "summary": output[:200]},
+                )
+                return output
+
         output = ""
         if agent_clean == "recon":
-            import re
+            gate = self.pipeline.get_scope_gate()
             m = re.search(r"\b(?:https?://)?([a-zA-Z0-9][-a-zA-Z0-9.]*\.[a-zA-Z]{2,}|localhost|127\.0\.0\.1)(?::\d+)?\b", task)
-            target = m.group(1) if m else "authorized.example"
+            fallback_scope = sorted(gate.authorized_scopes)[0] if (gate and gate.authorized_scopes) else ""
+            target = m.group(1) if m else fallback_scope
             m_ports = re.search(r"\bports?\s*[:=]?\s*([0-9][0-9,\s-]*)", task, re.IGNORECASE)
             ports = m_ports.group(1).replace(" ", "").rstrip(",-") if m_ports else "80,443,8080"
-            scan_out = self._invoke_tool_safely(recon_port_scan, {"target": target, "ports": ports}, "ReconAgent")
-            probe_out = self._invoke_tool_safely(web_surface_probe, {"url": f"https://{target}"}, "ReconAgent")
-            output = f"[ReconAgent Results for {target}]\nPorts:\n{scan_out}\nSurface:\n{probe_out}"
+            if not target:
+                output = "[ReconAgent Results]\nNo authorized target specified or configured in ScopeGate."
+            else:
+                scan_out = self._invoke_tool_safely(recon_port_scan, {"target": target, "ports": ports}, "ReconAgent")
+                probe_out = self._invoke_tool_safely(web_surface_probe, {"url": f"https://{target}"}, "ReconAgent")
+                output = f"[ReconAgent Results for {target}]\nPorts:\n{scan_out}\nSurface:\n{probe_out}"
 
         elif agent_clean == "audit":
-            import re
             m_cve = re.search(r"(CVE-\d{4}-\d{4,7})", task, re.IGNORECASE)
-            cve_q = m_cve.group(1).upper() if m_cve else "CVE-2024-3400"
             sast_out = self._invoke_tool_safely(sast_code_audit, {"code_snippet_or_file": task}, "AuditAgent")
-            cve_out = self._invoke_tool_safely(cve_advisory_search, {"query": cve_q}, "AuditAgent")
-            output = f"[AuditAgent Results]\nSAST:\n{sast_out}\nCVE ({cve_q}):\n{cve_out}"
+            cve_section = ""
+            if m_cve:
+                cve_q = m_cve.group(1).upper()
+                cve_out = self._invoke_tool_safely(cve_advisory_search, {"query": cve_q}, "AuditAgent")
+                cve_section = f"\nCVE ({cve_q}):\n{cve_out}"
+            output = f"[AuditAgent Results]\nSAST:\n{sast_out}{cve_section}"
 
         elif agent_clean == "exploit":
-            poc_out = self._invoke_tool_safely(
-                falsifiable_poc_runner,
-                {"hypothesis": task, "target": "authorized.example", "payload_type": "verification"},
-                "ExploitAgent",
+            output = (
+                "[ExploitAgent Results]\n"
+                "Falsifiable verification requires an explicit target, baseline_request, variant_request, "
+                "or a live LLM to formulate a single-variable test (never simulates CONFIRMED results)."
             )
-            output = f"[ExploitAgent Results]\nPoC:\n{poc_out}"
 
         elif agent_clean == "report":
-            output = f"[ReportAgent Results]\nSummary: Assessment finalized for task '{task[:60]}'. Security findings cataloged and remediation roadmap prepared."
+            output = "[ReportAgent Results]\nSummary: No validated findings recorded in this subagent run."
 
         elif agent_clean == "dev":
             task_low = task.lower()
             if ("skill" in task_low or "install" in task_low or "clone" in task_low) and ("github.com" in task_low or "http://" in task_low or "https://" in task_low):
-                import re
                 m_url = re.search(r"https?://[^\s'\"`]+", task)
                 if m_url:
                     url = m_url.group(0).rstrip(".,;)")
@@ -1028,11 +1201,10 @@ class MultiAgentSecOpsOrchestrator:
             else:
                 output = self._invoke_tool_safely(glob_files, {"pattern": "*"}, "DevAgent")
         else:
-            output = f"Unknown subagent '{agent_name}'. Available: recon, audit, exploit, report, dev."
+            output = f"Unknown subagent '{agent_name}'. Available: recon, audit, exploit, report, dev, CloudSecAgent, ApiSecAgent."
 
-        # Publish A2A result back to supervisor
         self.a2a_bus.send(
-            sender=f"{agent_clean.capitalize()}Agent",
+            sender=recipient_label,
             recipient="Supervisor",
             intent=A2AIntent.TASK_RESULT,
             payload={"task": task, "status": "COMPLETED", "summary": output[:200]},
@@ -1147,12 +1319,9 @@ class MultiAgentSecOpsOrchestrator:
                 func=_invoke_subagent_func,
                 name="invoke_subagent",
                 description=(
-                    "Delegate a task or sub-task to a specialized ScopeForge subagent. "
-                    "Available agents: 'recon' (port scanning, perimeter probing), "
-                    "'audit' (SAST code analysis, CVE advisory correlation), "
-                    "'exploit' (falsifiable PoC verification, evidence recording), "
-                    "'report' (SecOps executive reporting), "
-                    "'dev' (file operations, bash execution, skill installation)."
+                    "Delegate a sub-task to a specialized or custom ScopeForge subagent with an isolated context window. "
+                    "Built-ins: 'recon', 'audit', 'exploit', 'report', 'dev'. "
+                    "Custom agents: 'CloudSecAgent', 'ApiSecAgent' (and any YAML agent in .scopeforge/agents/)."
                 ),
             ),
             StructuredTool.from_function(
@@ -1205,14 +1374,9 @@ class MultiAgentSecOpsOrchestrator:
                 description="Refresh MCP tool discovery cache so newly enabled servers/tools appear immediately.",
             ),
             StructuredTool.from_function(
-                func=_add_scope_func,
-                name="add_authorized_scope",
-                description="Dynamically add a target domain, URL, or IP address to the ScopeGate authorized scope allowlist.",
-            ),
-            StructuredTool.from_function(
                 func=_get_scope_status_func,
                 name="get_scope_status",
-                description="Retrieve current ScopeGate authorization status, active mode, and allowlist entries.",
+                description="Retrieve current read-only ScopeGate authorization status, active mode, and allowlist entries.",
             ),
         ]
 
@@ -1247,9 +1411,14 @@ class MultiAgentSecOpsOrchestrator:
         if catalog_text:
             full_system_prompt = f"{system_prompt}\n\n{catalog_text}"
 
-        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-5:])
-        prompt_msgs = self.pipeline.run_before_llm(prompt_msgs, {"agent": agent_name.capitalize()})
+        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-14:])
+        local_only = self._is_local_provider(active_cfg)
+        prompt_msgs = self.pipeline.run_before_llm(
+            prompt_msgs,
+            {"agent": agent_name.capitalize(), "local_only": local_only},
+        )
         cb = _stream_callback_var.get()
+        total_usage = {"input_tokens": 0, "output_tokens": 0}
 
         try:
             current_msgs = list(prompt_msgs)
@@ -1259,7 +1428,7 @@ class MultiAgentSecOpsOrchestrator:
             native_tools_supported = True
 
             while iteration < max_iterations:
-                current_msgs = _compact_context(current_msgs, max_messages=18)
+                current_msgs = _compact_context(current_msgs, max_messages=24)
                 full_chunks = []
                 accumulated_stream = ""
 
@@ -1417,6 +1586,10 @@ class MultiAgentSecOpsOrchestrator:
                 else:
                     iter_resp = AIMessage(content="")
 
+                turn_u = _extract_usage(iter_resp)
+                total_usage["input_tokens"] += turn_u["input_tokens"]
+                total_usage["output_tokens"] += turn_u["output_tokens"]
+
                 extracted_content = _extract_chunk_text(getattr(iter_resp, "content", ""))
                 if extracted_content:
                     iter_resp.content = extracted_content
@@ -1525,6 +1698,7 @@ class MultiAgentSecOpsOrchestrator:
                 iter_resp.tool_calls = tool_calls
                 current_msgs.append(iter_resp)
 
+                parsed_calls = []
                 for tc in tool_calls:
                     tc_name = tc.get("name", "")
                     tc_args = tc.get("args", {})
@@ -1534,21 +1708,43 @@ class MultiAgentSecOpsOrchestrator:
                         except Exception:
                             tc_args = {}
                     tc_id = tc.get("id") or f"call_{tc_name}_{iteration}"
-
+                    parsed_calls.append((tc_name, tc_args, tc_id))
                     if cb:
                         cb(agent_name.lower(), json.dumps({"__type__": "tool_call", "name": tc_name, "args": tc_args}))
-                    await asyncio.sleep(0.01)
 
-                    if tc_name in tool_map:
-                        t_out = await asyncio.to_thread(self._invoke_tool_safely, tool_map[tc_name], tc_args, f"{agent_name.capitalize()}Agent")
-                    else:
-                        t_out = f"Tool '{tc_name}' is not registered."
-
-                    if cb:
-                        cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
-                    await asyncio.sleep(0.01)
-
-                    current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
+                can_run_parallel = len(parsed_calls) > 1 and all(
+                    name in READ_ONLY_PARALLEL_TOOLS and name in tool_map for name, _, _ in parsed_calls
+                )
+                if can_run_parallel:
+                    results = await asyncio.gather(*(
+                        asyncio.to_thread(
+                            self._invoke_tool_safely,
+                            tool_map[tc_name],
+                            tc_args,
+                            f"{agent_name.capitalize()}Agent",
+                        )
+                        for tc_name, tc_args, _ in parsed_calls
+                    ))
+                    for (tc_name, _tc_args, tc_id), t_out in zip(parsed_calls, results):
+                        if cb:
+                            cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
+                        current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
+                else:
+                    for tc_name, tc_args, tc_id in parsed_calls:
+                        await asyncio.sleep(0.01)
+                        if tc_name in tool_map:
+                            t_out = await asyncio.to_thread(
+                                self._invoke_tool_safely,
+                                tool_map[tc_name],
+                                tc_args,
+                                f"{agent_name.capitalize()}Agent",
+                            )
+                        else:
+                            t_out = f"Tool '{tc_name}' is not registered."
+                        if cb:
+                            cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
+                        await asyncio.sleep(0.01)
+                        current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
 
                 response = iter_resp
 
@@ -1586,6 +1782,9 @@ class MultiAgentSecOpsOrchestrator:
                     synth_resp = synth_chunks[0]
                     for c in synth_chunks[1:]:
                         synth_resp = synth_resp + c
+                    su = _extract_usage(synth_resp)
+                    total_usage["input_tokens"] += su["input_tokens"]
+                    total_usage["output_tokens"] += su["output_tokens"]
                     extracted_synth = _extract_chunk_text(getattr(synth_resp, "content", ""))
                     if extracted_synth.strip():
                         response = AIMessage(content=extracted_synth)
@@ -1930,6 +2129,7 @@ class MultiAgentSecOpsOrchestrator:
             "messages": [response],
             "user_preferences": state.get("user_preferences", ""),
             "rag_context": state.get("rag_context", ""),
+            "token_usage": total_usage,
         }
 
     def _build_graph(self):
@@ -1978,13 +2178,13 @@ class MultiAgentSecOpsOrchestrator:
                         # Still avoid conceptual "explain ports in docker" style
                         if not (is_conceptual and not has_target_hint):
                             target_agent = "recon"
-                    elif _has(r"\b(sast|static\s+analysis|cve-\d+|vuln\s*(scan|audit|assess)|sqli|xss|cwe-\d+)\b") and _has(
-                        r"\b(audit|scan|review|check|triage|correlat|cve|sast|sqli|xss)\b"
+                    elif _has(r"\b(sast|static\s+analysis|cve-\d+|vuln\w*\s*(scan|audit|assess|check|review)|sqli|xss|idor|ssrf|cwe-\d+)\b") and _has(
+                        r"\b(audit|scan|review|check|triage|correlat|find|cve|sast|sqli|xss|idor|ssrf)\b"
                     ):
                         # Require security-operational context, not generic "review my code"
-                        if has_target_hint or _has(r"\b(audit|sast|cve|vuln|sqli|xss|cwe)\b"):
+                        if has_target_hint or _has(r"\b(audit|sast|cve|vuln\w*|sqli|xss|idor|ssrf|cwe)\b"):
                             # Generic "review my code for bugs" without sec keywords stays supervisor/dev
-                            if _has(r"\b(sast|cve|vuln|sqli|xss|cwe|owasp)\b"):
+                            if _has(r"\b(sast|cve|vuln\w*|sqli|xss|idor|ssrf|cwe|owasp)\b"):
                                 target_agent = "audit"
                     elif _has(r"\b(poc|proof.of.concept|exploit(ation)?|falsif\w*|verify\s+(exploit|poc))\b") and (
                         has_target_hint or _has(r"\b(hypothesis|payload|target|poc|exploit)\b")
@@ -2040,14 +2240,14 @@ class MultiAgentSecOpsOrchestrator:
                 f"bash_cli(command=\"ls -lh <abs path> && file <abs path>\"). "
                 f"NEVER write `bash_cli --command=` (wrong syntax) or invent tool JSON outputs.]"
             )
+            _eng_state = self._engagement_state_summary(state)
             sys_prompt = (
                 "You are ScopeForge — an autonomous AI agent harness and coding assistant (similar to Antigravity CLI and Claude Code). "
                 "You help with ANY task: coding, debugging, file editing, web search, git operations, system administration, "
                 "data analysis, writing, Q&A, research, and more. "
-                "You also have optional cybersecurity capabilities (port scanning, recon, SAST audits, CVE lookups, exploit research) "
-                "as add-on features — but you are NOT limited to security tasks. "
-                "Respond naturally to all messages including greetings, questions, and conversational prompts.\n\n"
-                f"{_env_ctx}\n\n"
+                "You also have integrated cybersecurity analysis tools (port scanning, surface probing, AST SAST, dependency/CVE auditing, "
+                "HAR/Burp/OpenAPI parsing, and falsifiable baseline-vs-variant verification) bound strictly by ScopeGate.\n\n"
+                f"{_env_ctx}\n\n{_eng_state}\n\n"
                 "CORE AUTONOMOUS BEHAVIOR RULES:\n"
                 "1. DIRECT LOCAL EXECUTION: You can run bash commands, edit files, view files, clone repos, "
                 "search the web, install skills, add MCP servers, and delegate to specialized subagents.\n"
@@ -2074,7 +2274,7 @@ class MultiAgentSecOpsOrchestrator:
                 "or run with a short timeout to verify startup without blocking indefinitely.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
-            all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + list(self.mcp.get_langchain_tools())
+            all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
             res = await self._execute_react_agent_loop(
                 agent_name="supervisor",
                 system_prompt=sys_prompt,
@@ -2097,39 +2297,46 @@ class MultiAgentSecOpsOrchestrator:
                 or "mock" in str(getattr(chat_model, "model_name", "")).lower()
             )
 
-            # Dynamic target extraction: check query for IP or hostname
-            target = "authorized.example"
-            import re
+            # Extract explicit target from prompt or existing configured scope (never fabricate defaults)
             m_target = re.search(r"\b(?:https?://)?([a-zA-Z0-9][-a-zA-Z0-9.]*\.[a-zA-Z]{2,}|localhost|127\.0\.0\.1)(?::\d+)?\b", last_message)
-            if m_target and "example.com" not in m_target.group(1).lower():
+            if m_target:
                 target = m_target.group(1)
+            elif state.get("scope"):
+                target = state["scope"][0]
             else:
-                for t in state.get("scope", []):
-                    if "example" in t or "localhost" in t:
-                        target = t
-                        break
+                target = ""
 
             m_ports = re.search(r"\bports?\s*[:=]?\s*([0-9][0-9,\s-]*)", last_message, re.IGNORECASE)
             ports = m_ports.group(1).replace(" ", "").rstrip(",-") if m_ports else "80,443,8080"
 
-
             if not is_mock:
-                recon_tools = [recon_port_scan, web_surface_probe, google_web_search]
+                recon_tools = [
+                    recon_port_scan,
+                    web_surface_probe,
+                    parse_security_artifact,
+                    map_attack_surface,
+                    trace_code_symbols,
+                    evidence_recorder,
+                    view_file,
+                    glob_files,
+                    grep_search,
+                    google_web_search,
+                ]
                 recon_prompt = (
                     "You are ReconAgent — ScopeForge's perimeter reconnaissance and asset mapping specialist.\n\n"
-                    f"Target asset: {target}\n"
+                    f"Target asset: {target or '(unspecified — check ScopeGate)'}\n"
                     f"Queried ports: {ports}\n\n"
-                    "You have tools for port scanning (recon_port_scan), web surface probing (web_surface_probe), "
-                    "and online searches (google_web_search).\n"
-                    "Execute your reconnaissance tools sequentially, analyze the findings, and synthesize telemetry.\n"
-                    f"Always explicitly state the scanned target `{target}` and queried ports `{ports}` in your assessment summary.\n"
-                    f"Prefix your final response with '### [ReconAgent] Perimeter Assessment for `{target}` (Ports: {ports})'."
+                    f"{self._engagement_state_summary(state)}\n\n"
+                    "Use recon_port_scan, web_surface_probe, parse_security_artifact, and workspace inspection tools. "
+                    "Never invent scan outputs or bypass ScopeGate rejections.\n"
+                    f"Always state `{target or 'scope status'}` and queried ports `{ports}` accurately.\n"
+                    f"Prefix your final response with '### [ReconAgent] Perimeter Assessment for `{target or 'unscoped'}` (Ports: {ports})'."
                 )
                 a2a_msg = self.a2a_bus.send(
                     sender="ReconAgent",
                     recipient="AuditAgent",
                     intent=A2AIntent.TASK_RESULT,
-                    payload={"target": target, "ports": ports, "status": "Ports and perimeter mapped", "findings_count": 2},
+                    payload={"target": target, "ports": ports, "status": "Recon dispatched"},
                 )
                 res = await self._execute_react_agent_loop(
                     agent_name="recon",
@@ -2137,28 +2344,33 @@ class MultiAgentSecOpsOrchestrator:
                     tools=recon_tools,
                     state=state,
                     max_iterations=state.get("max_iterations") or 25,
-                    response_prefix=f"### [ReconAgent] Perimeter Assessment for `{target}` (Ports: {ports})",
+                    response_prefix=f"### [ReconAgent] Perimeter Assessment for `{target or 'unscoped'}` (Ports: {ports})",
                 )
                 res["a2a_log"] = state.get("a2a_log", []) + [a2a_msg.model_dump()]
                 return res
 
-            # Execute recon tools with middleware protection
+            if not target:
+                return {
+                    "active_agent": "recon",
+                    "next_step": "end",
+                    "messages": [AIMessage(content="### [ReconAgent] Perimeter Assessment\n\nBlocked: No authorized target specified or configured in ScopeGate (`/scope add <target>`).")],
+                    "a2a_log": state.get("a2a_log", []),
+                }
+
             scan_out = await asyncio.to_thread(self._invoke_tool_safely, recon_port_scan, {"target": target, "ports": ports}, "ReconAgent")
             probe_out = await asyncio.to_thread(self._invoke_tool_safely, web_surface_probe, {"url": f"https://{target}"}, "ReconAgent")
 
-            # Emit A2A result back
             a2a_msg = self.a2a_bus.send(
                 sender="ReconAgent",
                 recipient="AuditAgent",
                 intent=A2AIntent.TASK_RESULT,
-                payload={"target": target, "status": "Ports and perimeter mapped", "findings_count": 2},
+                payload={"target": target, "ports": ports, "status": "Completed"},
             )
 
             response_text = (
-                f"### [ReconAgent] Perimeter Assessment for `{target}`\n\n"
+                f"### [ReconAgent] Perimeter Assessment for `{target}` (Ports: {ports})\n\n"
                 f"**Port Discovery Telemetry (Ports: {ports}):**\n```json\n{scan_out}\n```\n\n"
-                f"**Web Surface Probe:**\n```json\n{probe_out}\n```\n\n"
-                f"-> Delegated surface data to **AuditAgent** via A2A Protocol for vulnerability correlation."
+                f"**Web Surface Probe:**\n```json\n{probe_out}\n```"
             )
 
             return {
@@ -2178,27 +2390,37 @@ class MultiAgentSecOpsOrchestrator:
                 or "mock" in str(getattr(chat_model, "model_name", "")).lower()
             )
 
-            # Extract CVE and code early (used by both mock and non-mock paths)
-            import re
             m_cve = re.search(r"(CVE-\d{4}-\d{4,7})", last_message, re.IGNORECASE)
-            cve_query = m_cve.group(1).upper() if m_cve else "CVE-2024-3400"
+            cve_query = m_cve.group(1).upper() if m_cve else ""
 
             if not is_mock:
-                audit_tools = [sast_code_audit, cve_advisory_search, view_file, grep_search]
+                audit_tools = [
+                    map_attack_surface,
+                    trace_code_symbols,
+                    sast_code_audit,
+                    cve_advisory_search,
+                    parse_security_artifact,
+                    diff_security_evidence,
+                    verify_finding_proof,
+                    view_file,
+                    glob_files,
+                    grep_search,
+                    bash_cli,
+                ]
                 audit_prompt = (
-                    "You are AuditAgent — ScopeForge's code auditing and vulnerability correlation specialist.\n\n"
-                    f"CVE target for this audit: {cve_query}\n\n"
-                    "You have tools for static code analysis (sast_code_audit), CVE database correlation (cve_advisory_search), "
-                    "file viewing (view_file), and grep searching (grep_search).\n"
-                    "Execute your audit tools sequentially and synthesize verified findings.\n"
-                    f"Always mention the CVE identifier `{cve_query}` explicitly in your response summary.\n"
-                    f"Prefix your final response with '### [AuditAgent] Vulnerability Analysis & SAST Audit — {cve_query}'."
+                    "You are AuditAgent — ScopeForge's static analysis, artifact audit, and CVE correlation specialist.\n\n"
+                    f"{self._engagement_state_summary(state)}\n\n"
+                    + (f"CVE target mentioned: {cve_query}\n" if cve_query else "")
+                    + "Use sast_code_audit (files, directories, or snippets), cve_advisory_search (CVEs or lockfiles), "
+                    "parse_security_artifact (HAR/Burp/OpenAPI/GraphQL), and view_file/grep_search to trace real sources and sinks. "
+                    "Never invent findings.\n"
+                    f"Prefix your final response with '### [AuditAgent] Vulnerability Analysis & SAST Audit{(' — ' + cve_query) if cve_query else ''}'."
                 )
                 a2a_msg = self.a2a_bus.send(
                     sender="AuditAgent",
                     recipient="ExploitAgent",
                     intent=A2AIntent.EVIDENCE_SHARING,
-                    payload={"task": last_message, "status": "Audit completed"},
+                    payload={"task": last_message[:120], "status": "Audit dispatched"},
                 )
                 res = await self._execute_react_agent_loop(
                     agent_name="audit",
@@ -2206,91 +2428,123 @@ class MultiAgentSecOpsOrchestrator:
                     tools=audit_tools,
                     state=state,
                     max_iterations=state.get("max_iterations") or 25,
-                    response_prefix=f"### [AuditAgent] Vulnerability Analysis & SAST Audit — {cve_query}",
+                    response_prefix=f"### [AuditAgent] Vulnerability Analysis & SAST Audit{(' — ' + cve_query) if cve_query else ''}",
                 )
                 res["a2a_log"] = state.get("a2a_log", []) + [a2a_msg.model_dump()]
                 return res
 
-            sample_code = "query = f'SELECT * FROM users WHERE user_id = {user_input}'\ncursor.execute(query)"
-
             m_code = re.search(r"```(?:[a-zA-Z0-9_-]+)?\s*\n(.*?)\n```", last_message, re.DOTALL)
+            if m_code:
+                audit_target = m_code.group(1)
+            else:
+                path_m = re.search(r"([A-Za-z0-9_./\-]+\.(?:py|js|ts|go|java|rb|php|rs|yaml|yml|json|tf))", last_message)
+                audit_target = path_m.group(1) if (path_m and Path(path_m.group(1)).exists()) else "."
 
-            code_to_audit = m_code.group(1) if m_code else sample_code
+            sast_out = await asyncio.to_thread(self._invoke_tool_safely, sast_code_audit, {"code_snippet_or_file": audit_target}, "AuditAgent")
+            cve_section = ""
+            if cve_query:
+                cve_out = await asyncio.to_thread(self._invoke_tool_safely, cve_advisory_search, {"query": cve_query}, "AuditAgent")
+                cve_section = f"\n\n**CVE Advisory Lookup (`{cve_query}`):**\n```json\n{cve_out}\n```"
 
-
-            # Execute SAST and CVE tools with middleware
-            sast_out = await asyncio.to_thread(self._invoke_tool_safely, sast_code_audit, {"code_snippet_or_file": code_to_audit}, "AuditAgent")
-            cve_out = await asyncio.to_thread(self._invoke_tool_safely, cve_advisory_search, {"query": cve_query}, "AuditAgent")
+            parsed_sast = {}
+            try:
+                parsed_sast = json.loads(sast_out)
+            except Exception:
+                pass
+            real_findings = [
+                {
+                    "id": f.get("id", f"SAST-{i}"),
+                    "title": f.get("title", "SAST Finding"),
+                    "severity": f.get("severity", "MEDIUM"),
+                    "file": f.get("file", ""),
+                    "line": f.get("line", 0),
+                    "description": f.get("description") or f.get("code", ""),
+                    "cvss_score": "N/A (unvalidated SAST lead)",
+                }
+                for i, f in enumerate((parsed_sast.get("findings") or [])[:10], 1)
+            ]
 
             a2a_msg = self.a2a_bus.send(
                 sender="AuditAgent",
                 recipient="ExploitAgent",
                 intent=A2AIntent.EVIDENCE_SHARING,
-                payload={"cwe": "CWE-89", "severity": "CRITICAL", "confidence": 0.95, "cve": cve_query},
+                payload={"findings_count": len(real_findings), "cve": cve_query or None},
             )
 
-            finding = {
-                "id": "FIND-001",
-                "title": f"Security Finding in Analyzed Target ({cve_query})",
-                "severity": "CRITICAL",
-                "cwe": "CWE-89",
-                "cvss": 9.8,
-            }
-
             response_text = (
-                "### [AuditAgent] Vulnerability Analysis & SAST Audit\n\n"
-                f"**Static Code Analysis:**\n```json\n{sast_out}\n```\n\n"
-                f"**CVE Correlation Database (`{cve_query}`):**\n```json\n{cve_out}\n```\n\n"
-                "-> Shared verified finding with **ExploitAgent** via A2A protocol."
+                f"### [AuditAgent] Vulnerability Analysis & SAST Audit{(' — ' + cve_query) if cve_query else ''}\n\n"
+                f"**Static Code Analysis (`{audit_target if len(audit_target) < 60 else 'inline snippet'}`):**\n```json\n{sast_out}\n```"
+                f"{cve_section}"
             )
 
             return {
                 "active_agent": "audit",
                 "next_step": "end",
                 "messages": [AIMessage(content=response_text)],
-                "findings": state.get("findings", []) + [finding],
+                "findings": state.get("findings", []) + real_findings,
                 "a2a_log": state.get("a2a_log", []) + [a2a_msg.model_dump()],
             }
 
         async def exploit_node(state: AgentState) -> Dict[str, Any]:
-            # PoC Verification agent
-            poc_out = await asyncio.to_thread(
-                self._invoke_tool_safely,
-                falsifiable_poc_runner,
-                {
-                    "hypothesis": "Dynamic host header reflection allows cache poisoning",
-                    "target": "authorized.example",
-                    "payload_type": "header_reflection",
-                },
-                "ExploitAgent",
+            last_message = str(state["messages"][-1].content)
+            chat_model = self.provider_mgr.get_chat_model()
+            active_cfg = self.provider_mgr.get_active_config()
+            is_mock = (
+                getattr(chat_model, "is_mock", False)
+                or active_cfg.provider == ProviderType.MOCK
+                or "mock" in str(getattr(chat_model, "model_name", "")).lower()
             )
 
-            ev_out = await asyncio.to_thread(
-                self._invoke_tool_safely,
-                evidence_recorder,
-                {
-                    "title": "PoC Reflection Test",
-                    "artifact_type": "http_dump",
-                    "content": poc_out,
-                    "finding_id": "FIND-001",
-                },
-                "ExploitAgent",
-            )
+            if not is_mock:
+                exploit_tools = [
+                    falsifiable_poc_runner,
+                    web_surface_probe,
+                    parse_security_artifact,
+                    diff_security_evidence,
+                    verify_finding_proof,
+                    evidence_recorder,
+                    view_file,
+                    grep_search,
+                ]
+                exploit_prompt = (
+                    "You are ExploitAgent — ScopeForge's falsifiable vulnerability verifier.\n\n"
+                    f"{self._engagement_state_summary(state)}\n\n"
+                    "RULES:\n"
+                    "1. Formulate a testable hypothesis, intended rule, clean baseline_request, and single-variable variant_request.\n"
+                    "2. Execute via `falsifiable_poc_runner` (gated by ScopeGate + Egress) and evaluate with `verify_finding_proof`.\n"
+                    "3. Never claim CONFIRMED without an observed differential and passing ProofGate evidence.\n"
+                    "Prefix your final response with '### [ExploitAgent] Falsifiable Verification & PoC Runner'."
+                )
+                a2a_msg = self.a2a_bus.send(
+                    sender="ExploitAgent",
+                    recipient="ReportAgent",
+                    intent=A2AIntent.HANDOVER,
+                    payload={"task": last_message[:120], "status": "Verification dispatched"},
+                )
+                res = await self._execute_react_agent_loop(
+                    agent_name="exploit",
+                    system_prompt=exploit_prompt,
+                    tools=exploit_tools,
+                    state=state,
+                    max_iterations=state.get("max_iterations") or 20,
+                    response_prefix="### [ExploitAgent] Falsifiable Verification & PoC Runner",
+                )
+                res["a2a_log"] = state.get("a2a_log", []) + [a2a_msg.model_dump()]
+                return res
 
+            # Offline / mock mode: never fabricate a CONFIRMED PoC without real baseline/variant execution
             a2a_msg = self.a2a_bus.send(
                 sender="ExploitAgent",
                 recipient="ReportAgent",
                 intent=A2AIntent.HANDOVER,
-                payload={"status": "PoC Verified", "verdict": "CONFIRMED"},
+                payload={"status": "Inconclusive (no live LLM or structured baseline/variant supplied)"},
             )
-
             response_text = (
                 "### [ExploitAgent] Falsifiable Verification & PoC Runner\n\n"
-                f"**Controlled Experiment Telemetry:**\n```json\n{poc_out}\n```\n\n"
-                f"**Evidence Integrity Preservation:**\n```json\n{ev_out}\n```\n\n"
-                "-> Transferred validated proof to **ReportAgent** for executive synthesis."
+                "No PoC executed in offline mock mode (ScopeForge never fabricates `CONFIRMED` findings).\n"
+                "Connect a live model (`/model`) or invoke `falsifiable_poc_runner` with explicit authorized "
+                "`target`, `baseline_request`, `variant_request`, and `expected_rule` in `live` mode."
             )
-
             return {
                 "active_agent": "exploit",
                 "next_step": "end",
@@ -2300,25 +2554,46 @@ class MultiAgentSecOpsOrchestrator:
 
         async def report_node(state: AgentState) -> Dict[str, Any]:
             findings = state.get("findings", [])
+            gate = self.pipeline.get_scope_gate()
+            mode = gate.mode if gate else state.get("mode", "plan")
+            scopes = sorted(gate.authorized_scopes) if gate else state.get("scope", [])
+
+            if findings:
+                rows = []
+                for f in findings:
+                    fid = f.get("id", "FIND")
+                    title = f.get("title", "Untitled")
+                    sev = str(f.get("severity", "MEDIUM")).upper()
+                    cvss = f.get("cvss_score", f.get("cvss", "N/A"))
+                    status = f.get("status", "Lead")
+                    rows.append(f"| `{fid}` | {title} | **{sev}** | {cvss} | {status} |")
+                table_md = (
+                    "| Finding ID | Title | Severity | CVSS | Status |\n"
+                    "|---|---|---|---|---|\n" + "\n".join(rows)
+                )
+            else:
+                table_md = render_closeout({
+                    "run_id": state.get("run_id") or "session",
+                    "mode": mode,
+                    "egress": "live" if mode == "live" else "none",
+                    "scope": ", ".join(scopes) if scopes else "(none)",
+                    "scope_date": "session",
+                    "requested": state.get("mission", ""),
+                    "performed": "session assessment",
+                    "cases": [],
+                    "findings": [],
+                })
+
             response_text = (
                 "### [ReportAgent] SecOps Assessment Summary\n\n"
-                "| Finding ID | Title | Severity | CVSS v3.1 | Status |\n"
-                "|---|---|---|---|---|\n"
-                "| `FIND-001` | SQL Injection in Query Builder | **CRITICAL** | 9.8 | Verified |\n"
-                "| `FIND-002` | Missing Content-Security-Policy | **MEDIUM** | 5.3 | Confirmed |\n"
-                "| `FIND-003` | Wildcard CORS Header Exposure | **MEDIUM** | 6.5 | Confirmed |\n\n"
-                "**Remediation Action Plan:**\n"
-                "1. Immediately rewrite database queries using parameterized SQLAlchemy prepared statements.\n"
-                "2. Define explicit CORS origin whitelist; restrict `Access-Control-Allow-Origin` from `*` to authorized tenant subdomains.\n"
-                "3. Deploy HSTS and restrictive Content-Security-Policy headers on the edge reverse proxy.\n\n"
-                "*Evidence artifacts cryptographically hashed and archived in `.scopeforge/evidence/`.*"
+                f"{table_md}"
             )
 
             a2a_msg = self.a2a_bus.send(
                 sender="ReportAgent",
                 recipient="Supervisor",
                 intent=A2AIntent.TASK_RESULT,
-                payload={"report_status": "FINALIZED", "total_findings": 3},
+                payload={"report_status": "FINALIZED", "total_findings": len(findings)},
             )
 
             return {
@@ -2649,16 +2924,35 @@ class MultiAgentSecOpsOrchestrator:
         forced_agent: Optional[str] = None,
         on_token: Optional[Callable[[str, str], None]] = None,
         max_iterations: int = 25,
+        actor_sessions: Optional[Dict[str, Dict[str, Dict[str, str]]]] = None,
     ) -> AgentState:
-        """Execute the LangGraph multi-agent pipeline."""
+        """Execute the LangGraph multi-agent pipeline bound to SecurityRuntimeContext."""
         gate = self.pipeline.get_scope_gate()
         if gate:
             gate.set_mode(mode)
             gate.adapt_to_mission(user_message, scope)
             active_scope = sorted(list(gate.authorized_scopes))
+            policy = gate.build_policy()
+            budgets = gate.budgets
+            approvals = gate.approvals
         else:
             self.set_mode(mode)
-            active_scope = scope or ["authorized.example", "*.example.com", "localhost"]
+            active_scope = list(scope) if scope else []
+            policy = None
+            from ..policy import ApprovalLedger, BudgetTracker
+            budgets = BudgetTracker()
+            approvals = ApprovalLedger()
+
+        sec_ctx = SecurityRuntimeContext(
+            mode=mode,
+            policy=policy,
+            budgets=budgets,
+            approvals=approvals,
+            mint=self.mint,
+            run_store=self.run_store,
+            workspace=Path.cwd(),
+            actor_sessions=actor_sessions or {},
+        )
 
         initial_state: AgentState = {
             "messages": (history or []) + [HumanMessage(content=user_message)],
@@ -2675,11 +2969,13 @@ class MultiAgentSecOpsOrchestrator:
             "next_step": None,
             "forced_agent": forced_agent,
             "max_iterations": max_iterations,
+            "token_usage": {"input_tokens": 0, "output_tokens": 0},
         }
 
         tok = _stream_callback_var.set(on_token)
         try:
-            final_state = await self.graph.ainvoke(initial_state)
+            with use_security_context(sec_ctx):
+                final_state = await self.graph.ainvoke(initial_state)
             return final_state
         finally:
             _stream_callback_var.reset(tok)

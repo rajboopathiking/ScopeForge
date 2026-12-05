@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from langchain_core.messages import AIMessage, HumanMessage
@@ -72,8 +73,11 @@ class ScopeForgeTUIApp(App):
 
         gate_cfg = ScopeGateConfig.load()
         self.sec_mode = "plan"
-        self.current_scope = gate_cfg.scopes if gate_cfg.scopes else ["authorized.example", "*.example.com", "localhost"]
+        self.current_scope = list(gate_cfg.scopes) if gate_cfg.scopes else []
         self.pipeline = create_default_pipeline(mode=self.sec_mode, authorized_scopes=self.current_scope)
+        approval_gate = self.pipeline.get_middleware("ApprovalGate")
+        if approval_gate and hasattr(approval_gate, "approval_callback"):
+            approval_gate.approval_callback = self._tui_approval_callback
 
         self.orchestrator = MultiAgentSecOpsOrchestrator(
             provider_manager=self.provider_mgr,
@@ -86,6 +90,7 @@ class ScopeForgeTUIApp(App):
         )
 
         self.chat_history: List[Any] = []
+        self.session_findings: List[Dict[str, Any]] = []
         self.total_tokens: int = 0
         self.estimated_cost: float = 0.0
         # One-shot routing override from `/agent <name>` (Open Code style).
@@ -143,9 +148,14 @@ class ScopeForgeTUIApp(App):
             header = self.query_one(HeaderBar)
             header.model_name = self.provider_mgr.active_provider_name
             header.mode = self.sec_mode
-            header.scope = self.current_scope[0] if self.current_scope else "None"
+            header.scope = self.current_scope[0] if self.current_scope else "(none)"
             header.tokens = self.total_tokens
             header.cost = self.estimated_cost
+        except Exception:
+            pass
+        try:
+            sidebar = self.query_one(SidebarWidget)
+            sidebar.update_scope_panel(self.sec_mode, self.current_scope)
         except Exception:
             pass
 
@@ -292,14 +302,19 @@ class ScopeForgeTUIApp(App):
                 except Exception as e:
                     chat.add_agent_message("Supervisor", f"❌ Export failed: {e}", record_as_last_response=False)
             elif sub in ("findings", "vulns", "vuln"):
-                findings_text = (
-                    "### Discovered Security Findings\n"
-                    "- `FIND-001` [CRITICAL] SQL Injection (CVSS 9.8)\n"
-                    "- `FIND-002` [MEDIUM] Missing Content-Security-Policy\n"
-                    "- `FIND-003` [MEDIUM] Wildcard CORS Header Exposure"
-                )
+                if self.session_findings:
+                    lines = ["### Discovered Security Findings"]
+                    for f in self.session_findings:
+                        fid = f.get("id", "FIND")
+                        sev = str(f.get("severity", "INFO")).upper()
+                        title = f.get("title", "Untitled finding")
+                        cvss = f.get("cvss_score", f.get("cvss", "N/A"))
+                        lines.append(f"- `{fid}` [{sev}] {title} (CVSS {cvss})")
+                    findings_text = "\n".join(lines)
+                else:
+                    findings_text = "### Discovered Security Findings\n- *No validated findings recorded yet in this session.*"
                 self.copy_to_clipboard(findings_text)
-                chat.add_agent_message("Supervisor", "📋 ✓ Copied security findings to system clipboard.", record_as_last_response=False)
+                chat.add_agent_message("Supervisor", "📋 ✓ Copied session findings ledger to system clipboard.", record_as_last_response=False)
                 self.notify("Copied findings to clipboard", title="ScopeForge Clipboard")
             else:
                 chat.add_agent_message(
@@ -873,15 +888,27 @@ class ScopeForgeTUIApp(App):
         elif action == "/scope":
             if len(parts) > 2 and parts[1].lower() == "add":
                 target = parts[2]
-                self.current_scope.append(target)
-                self.orchestrator.add_authorized_scope(target)
-                chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Added `{target}` to authorized scope targets.")
-                self._sync_header()
+                try:
+                    self.orchestrator.add_authorized_scope(target)
+                    if target not in self.current_scope:
+                        self.current_scope.append(target)
+                    chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Added `{target}` to authorized scope targets.")
+                    self._sync_header()
+                except ValueError as exc:
+                    chat.add_agent_message("Supervisor", f"✗ **ScopeGate:** {exc}")
             else:
-                chat.add_agent_message("Supervisor", f"🛡 **Authorized Target Scopes:**\n" + "\n".join(f"- `{s}`" for s in self.current_scope))
+                scope_list = "\n".join(f"- `{s}`" for s in self.current_scope) or "- *(empty — unknown is denied until configured)*"
+                chat.add_agent_message("Supervisor", f"🛡 **Authorized Target Scopes:**\n{scope_list}")
 
         elif action == "/findings":
-            chat.add_agent_message("Supervisor", "📋 **Discovered Findings:**\n- `FIND-001` [CRITICAL] SQL Injection (CVSS 9.8)\n- `FIND-002` [MEDIUM] Missing Content-Security-Policy\n- `FIND-003` [MEDIUM] Wildcard CORS Header Exposure")
+            if self.session_findings:
+                rows = [
+                    f"- `{f.get('id', 'FIND')}` [{str(f.get('severity', 'INFO')).upper()}] {f.get('title', 'Finding')} (CVSS {f.get('cvss_score', f.get('cvss', 'N/A'))})"
+                    for f in self.session_findings
+                ]
+                chat.add_agent_message("Supervisor", "📋 **Discovered Findings:**\n" + "\n".join(rows))
+            else:
+                chat.add_agent_message("Supervisor", "📋 **Discovered Findings:**\n- *No validated findings recorded yet in this session.*")
 
         elif action == "/report":
             self.run_agent_task("Compile full SecOps assessment report with executive summary and CVSS scores.")
@@ -1130,20 +1157,27 @@ class ScopeForgeTUIApp(App):
                         pass
                     else:
                         self.chat_history.extend(new_msgs)
-                        # Automatic sliding-window compaction to prevent token budget blowup across sessions
-                        if len(self.chat_history) > 10:
-                            self.chat_history = self.chat_history[-10:]
+                        # Automatic sliding-window compaction to conserve token budget across long audits
+                        if len(self.chat_history) > 20:
+                            self.chat_history = self.chat_history[-20:]
 
-                # Update findings in sidebar
+                # Update findings in sidebar and session ledger
                 sidebar = self.query_one(SidebarWidget)
+                sidebar.update_scope_panel(self.sec_mode, self.current_scope)
                 for f in state.get("findings", []):
+                    self.session_findings.append(f)
                     sidebar.add_finding(f)
                     chat.add_finding_card(f)
 
-                # Update token counters (rough estimate: ~4 chars/token)
-                self.total_tokens += max(1, len(prompt) // 4) + 350
-                # Cost scales with model class; keep conservative placeholder
-                self.estimated_cost += 0.001 if "free" in self.provider_mgr.active_provider_name or "mock" in self.provider_mgr.active_provider_name else 0.003
+                # Update token counters from real provider usage when available
+                tu = state.get("token_usage") or {}
+                reported_tokens = int(tu.get("input_tokens", 0)) + int(tu.get("output_tokens", 0))
+                self.total_tokens += reported_tokens if reported_tokens > 0 else (max(1, len(prompt) // 4) + 350)
+                if "free" in self.provider_mgr.active_provider_name or "mock" in self.provider_mgr.active_provider_name:
+                    self.estimated_cost += 0.0
+                else:
+                    real_cost = (int(tu.get("input_tokens", 0)) * 3.0 + int(tu.get("output_tokens", 0)) * 15.0) / 1_000_000.0
+                    self.estimated_cost += real_cost if real_cost > 0 else 0.003
                 self._sync_header()
 
             except asyncio.CancelledError:
@@ -1157,6 +1191,29 @@ class ScopeForgeTUIApp(App):
                 self._current_task = None
 
         self._current_task = asyncio.create_task(_execute())
+
+    def _tui_approval_callback(self, req: Any) -> bool:
+        """Blocking thread-safe HITL approval dialog bridged to Textual's main event loop."""
+        if not self.is_running:
+            return False
+        if threading.get_ident() == getattr(self, "_thread_id", None):
+            return False
+        done = threading.Event()
+        decision_box = [False]
+
+        def _prompt_modal() -> None:
+            def _on_dismiss(approved: Optional[bool]) -> None:
+                decision_box[0] = bool(approved)
+                done.set()
+
+            self.push_screen(ApprovalModal(req), _on_dismiss)
+
+        try:
+            self.call_from_thread(_prompt_modal)
+        except Exception:
+            return False
+        done.wait(timeout=300.0)
+        return decision_box[0]
 
     def action_show_help(self):
         self.push_screen(HelpModal())
