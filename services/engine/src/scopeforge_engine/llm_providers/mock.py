@@ -80,16 +80,16 @@ class MockSecOpsChatModel(BaseChatModel):
         last_msg_lower = last_human.lower()
         is_fallback = str(self.model_name).startswith("[MOCK fallback")
 
-        # Check if last message was a tool result
-        if any(isinstance(m, ToolMessage) for m in messages[-2:]):
-            return (
-                "### Verification & Impact Analysis\n\n"
-                "Based on the tool telemetry gathered within the authorized scope:\n\n"
-                "1. **Observed Evidence:** The target endpoint confirmed anomalous header reflection without input sanitization.\n"
-                "2. **Impact Assessment:** Severity classified as **HIGH (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N)**. Unauthorized access to internal microservice routing tokens is plausible.\n"
-                "3. **Evidence Hash:** SHA256 recorded in the session evidence store.\n"
-                "4. **Remediation Recommendation:** Implement strict input validation and enforce CORS origin allowlists."
-            )
+        # Summarize real observed ToolMessages cleanly without fabricating findings
+        trailing_tools = [m for m in messages[-4:] if isinstance(m, ToolMessage)]
+        if trailing_tools:
+            lines = ["### Observed Tool Output (`mock-secops`)\n"]
+            for tm in trailing_tools:
+                tname = getattr(tm, "name", "tool") or "tool"
+                snippet = str(tm.content or "").strip()[:600]
+                lines.append(f"- **{tname}**:\n```text\n{snippet}\n```")
+            lines.append("\nConnect a live model (`/model`) for deep multi-step synthesis.")
+            return "\n".join(lines)
 
         def _fallback_prefix() -> str:
             if not is_fallback:
@@ -193,57 +193,46 @@ class MockSecOpsChatModel(BaseChatModel):
             )
 
         if "scan" in last_msg_lower or "recon" in last_msg_lower:
-            # Only claim recon when the query is operational, not conceptual
-            # ("explain ports in docker" stays general; "scan target" goes recon).
             operational = any(
                 w in last_msg_lower
                 for w in ["scan ", "scan target", "port scan", "recon ", "enumerate", "authorized"]
             )
-            if operational or "port" in last_msg_lower and "target" in last_msg_lower:
+            if operational or ("port" in last_msg_lower and "target" in last_msg_lower):
                 return _fallback_prefix() + (
-                    "### Reconnaissance & Surface Analysis\n\n"
-                    "Initiating authorized perimeter audit against target assets:\n\n"
-                    "- **Scope Validation:** Destination validated against authorized policy rules.\n"
-                    "- **Discovered Services:**\n"
-                    "  - `TCP 80` (HTTP) — nginx/1.24.0 (Security headers missing: `Content-Security-Policy`, `Permissions-Policy`)\n"
-                    "  - `TCP 443` (HTTPS) — TLS 1.3 active, Certificate CN valid\n"
-                    "  - `TCP 8080` (HTTP-Alt) — Internal management gateway exposed with Basic Authentication\n\n"
-                    "**Proposed Action:** Dispatching `AuditAgent` to inspect the exposed `/api/v1/auth` endpoint for authentication bypass heuristics."
+                    "### Reconnaissance (`mock-secops`)\n\n"
+                    "No simulated scan performed (`mock-secops` never fabricates open ports or headers).\n"
+                    "- Run deterministic recon directly via `/agent recon` after setting `/scope add <target>` and `/mode live`.\n"
+                    "- Or switch to a live model with `/model`."
                 )
         if "sast" in last_msg_lower or "sqli" in last_msg_lower or ("audit" in last_msg_lower and "code" in last_msg_lower):
             return _fallback_prefix() + (
-                "### Static Application Security Testing (SAST) Report\n\n"
-                "Audited code repository for OWASP Top 10 vulnerabilities:\n\n"
-                "- **Finding [SF-SAST-01]:** Potential SQL Injection in `database/query_builder.py:42`\n"
-                "  - **Pattern:** Dynamic format string string concatenation in raw SQL query.\n"
-                "  - **CWE:** CWE-89 (Improper Neutralization of Special Elements in SQL Command)\n"
-                "  - **Severity:** **CRITICAL (CVSS: 9.8)**\n"
-                "  - **Remediation:** Replace with parameterized prepared statements via SQLAlchemy ORM."
+                "### Static Code Audit (`mock-secops`)\n\n"
+                "No simulated findings generated (`mock-secops` never fabricates SAST lines).\n"
+                "- Run deterministic AST taint analysis via `/agent audit` (works offline in `plan` mode).\n"
+                "- Or switch to a live model with `/model`."
             )
         if "cve" in last_msg_lower or "vuln" in last_msg_lower:
             return _fallback_prefix() + (
-                "### Threat Intelligence & CVE Advisory\n\n"
-                "Correlating asset software stack with the NVD/CVE repository:\n\n"
-                "- **CVE-2024-3400** (GlobalProtect Command Injection) — CVSS 10.0 [CRITICAL]\n"
-                "- **CVE-2023-4863** (WebP Heap Buffer Overflow) — CVSS 8.8 [HIGH]\n"
-                "- **CVE-2023-38606** (Kernel Privilege Escalation) — CVSS 7.8 [HIGH]\n\n"
-                "Cross-referencing patch levels indicates component `libwebp` requires immediate upgrading."
+                "### Vulnerability & CVE Lookup (`mock-secops`)\n\n"
+                "No synthetic CVE list generated (`mock-secops` never fabricates CVEs).\n"
+                "- Query local lockfiles/cache via `cve_advisory_search` or `/agent audit`, or switch to a live model via `/model`."
             )
-        # Open Code / Claude Code style general fallback: echo + structure,
-        # not a dead-end capabilities dump.
+
+        clean_q = last_human.strip().lower().strip("!?.")
+        if len(clean_q.split()) <= 3 and clean_q in ("hi", "hello", "hey", "hola", "yo", "sup", "good morning", "good evening"):
+            return _fallback_prefix() + (
+                "Ready in **offline mock mode (`mock-secops`)**.\n\n"
+                "- Switch to a real model: `/model` (or `/config set key <KEY>`, `/doctor`)\n"
+                "- Set scope & run tools offline: `/scope add <target>`, `/agent audit`, `/rag <query>`"
+            )
+
         return _fallback_prefix() + (
             "### Assistant (offline mock)\n\n"
             f"Query: **{last_human[:400]}**\n\n"
-            "I am running without a live LLM (mock). Here is how to proceed, Claude Code style:\n\n"
+            "Running without a live LLM (`mock-secops`). Recommended steps:\n\n"
             "1. **Understand:** restate the goal + constraints.\n"
-            "2. **Plan:** smallest reproducable step first.\n"
-            "3. **Change:** edit one file / run one command, then verify.\n\n"
-            "```text\n"
-            "# next action\n"
-            "# 1) clarify expected input/output\n"
-            "# 2) locate relevant file (glob/grep)\n"
-            "# 3) make minimal diff + test\n"
-            "```\n\n"
+            "2. **Plan:** smallest reproducible step first.\n"
+            "3. **Change:** edit one file or run one deterministic tool, then verify.\n\n"
             "Connect a model for full reasoning (`/model`, `/config set key <KEY>`, `/doctor`). "
             "Security ops route to specialists via `/agent recon|audit|exploit|report`, "
             "knowledge via `/rag <query>`, scope via `/scope add <target>`."
