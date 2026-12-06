@@ -1,6 +1,6 @@
 [project]
 name = "scopeforge"
-version = "0.1.27"
+version = "0.1.28"
 description = "ScopeForge — Fail-Closed Cybersecurity Agent Harness & Autonomous Coding CLI/TUI"
 readme = "README.md"
 requires-python = ">=3.10"

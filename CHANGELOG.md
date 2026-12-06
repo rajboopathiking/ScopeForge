@@ -2,6 +2,11 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [0.1.28] — 2026-12-06
+
+### Cross-Platform Linux Sandbox Fix & CI/PyPI Release
+- **Linux `bwrap` / `unshare` Probe & `/tmp` Bind**: Added explicit `--net` / `--unshare-net` user-namespace probes in `sandbox.detect_sandbox_backend()` so unprivileged Linux hosts (e.g. Ubuntu 24.04 AppArmor runners) fall back safely to `rlimit-only` instead of failing child processes, and replaced `--tmpfs /tmp` in `bwrap` with `/tmp` binding + sensitive home dotfile masking (`.ssh`, `.aws`, `.gnupg`, `.kube`) so temp-script MCP servers work seamlessly on Linux CI.
+
 ## [0.1.27] — 2026-12-06
 
 ### Security Hardening & Kernel Unification
