@@ -353,11 +353,11 @@ class Egress:
 def action_headers(action: Action) -> dict:
     headers = {}
     for k, v in (action.headers or {}).items():
-        if str(k).lower() in ("authorization", "cookie", "set-cookie", "x-api-key", "proxy-authorization", "api-key"):
+        if str(k).lower() in ("host", "content-length", "transfer-encoding"):
             continue
         headers[str(k)] = str(v)
     actor = action.actor_ref
-    if actor:
+    if actor and "x-actor" not in {k.lower() for k in headers}:
         headers["X-Actor"] = actor
     return headers
 

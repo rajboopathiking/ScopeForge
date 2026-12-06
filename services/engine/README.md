@@ -1,7 +1,7 @@
 # ScopeForge
 
-> **Commercial-Grade Autonomous AI Agent Harness & Coding Assistant**  
-> Claude Code & Antigravity Style Terminal Assistant, LangGraph Multi-Agent Team, LangChain Tool Harness, Real-Time Hardware Resource Telemetry, Persistent Session Management & Specialized Cybersecurity Swarms.
+> **Fail-Closed Cybersecurity Agent Harness & Autonomous Coding Assistant**  
+> Deterministic Rules of Engagement (`ScopeGate`), DNS-pinned HTTP Egress, OS Sandboxing, Pre-LLM Redaction, Intra-Procedural AST Taint SAST, Falsifiable PoC Verification (`ProofGate`), and Multi-Agent LangGraph Orchestration.
 
 [![PyPI version](https://img.shields.io/pypi/v/scopeforge.svg)](https://pypi.org/project/scopeforge/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/scopeforge.svg)](https://pypi.org/project/scopeforge/)
@@ -13,178 +13,108 @@
 
 ## ⚡ What is ScopeForge?
 
-**ScopeForge** is a commercial-grade autonomous AI coding assistant and agent harness designed to compete directly with **Claude Code**, **Antigravity**, and **Open Code**. It operates seamlessly as a full-featured general developer harness for software engineering, code refactoring, system automation, web research, and tool orchestration—while offering specialized built-in cybersecurity swarms (ScopeGate RoE sandbox, SAST code auditing, port scanning, and falsifiable proof-of-concept verification) as an advanced capability.
+**ScopeForge** (`v0.1.27`) is a model-agnostic CLI/TUI agent harness and cybersecurity research workbench built to combine modern developer terminal UX with strict security boundaries:
 
-### 🌟 Key Commercial Agent Features:
-- **Claude Code & AGY Native Scrollback Interface**: Runs cleanly in your terminal without screen clobbering, with real-time markdown streaming, dynamic tool cards, and two-line prompt outline.
-- **Hardware & Device Awareness**: Real-time telemetry displaying CPU core count, system RAM capacity, platform architecture, and running token / dollar cost estimations.
-- **Session Persistence & Context Management (`/resume`, `/context`, `/history`)**: Automatically persists sessions to `~/.scopeforge/sessions/`, allows listing and resuming past conversations seamlessly, and provides full context inspection.
-- **Flexible Memory & Extensibility Control (`/clear`, `/reset`, `/reload`)**: Reset memory, conversation context, rescan workspace skills, or reconnect MCP bridges on-the-fly.
-- **Unpacked & Compact Tool Output Cards**: Automatically unwraps JSON outputs from bash commands and tools, caps verbose logs to 6 lines max with clean expansion, and eliminates terminal clutter.
+- **Fail-Closed Authorization Kernel (`ScopeGate` + `policy.py`)**: Empty scope means **denied**, never unrestricted. Mode enforcement (`plan` / `artifacts` = zero target egress; `live` = strict asset/IP match) prevents prompt text from mutating scope allowlists.
+- **DNS-Rebinding & SSRF Defense (`egress.py`)**: Canonicalizes URLs, resolves DNS once per hop into `Decision.resolved_ips`, rejects loopback/RFC1918/link-local/cloud-metadata IPs unless an explicit lab rule permits them, pins validated IPs on the TLS/TCP socket, re-checks redirect hops, and strips `Authorization`/`Cookie`/token headers cross-origin.
+- **OS Sandboxing & Secret Hygiene (`sandbox.py`, `redaction.py`, `audit.py`)**: Strips sensitive environment secrets before subprocess execution, wraps child processes with macOS Seatbelt / Linux `bwrap`/`unshare` + POSIX rlimits when available, redacts credentials before remote LLM calls (`before_llm`), fails closed when `ApprovalGateMiddleware` has no operator callback, and appends SHA-256 hash-chained audit logs.
+- **Real Security Analysis — Never Fabricated**: Static findings come from Python intra-procedural AST taint analysis + multi-language rules + lockfile/OSV/NVD correlation (plus optional `semgrep`, `bandit`, `gitleaks`, `trivy`); dynamic findings come from baseline-vs-one-variable HTTP experiments evaluated against deterministic `ProofGate` rules with immutable SHA-256 evidence records.
 
 ---
 
 ## 🚀 Installation & Quickstart
 
-### 1. Install via pip / pipx / uv
+### 1. Install via `pipx` / `pip` / `uv`
 
 ```bash
-# Recommended: Install using pipx (isolated environment)
+# Recommended isolated CLI install:
 pipx install scopeforge
 
-# Or standard pip
+# Standard pip install:
 pip install scopeforge
 
-# Or run instantly without installation via uv
+# Run immediately without permanent install:
 uvx scopeforge
 ```
 
-### 2. Launch the Interactive TUI
+### 2. Optional Security Scanner Integrations
 
-Simply type `scopeforge` or the shorthand `sf` in your terminal:
+ScopeForge ships built-in Python AST taint analysis, multi-language regex/secret rules, dependency lockfile parsing, and OSV/NVD lookups out of the box. Install any of these optional CLI binaries on `PATH` to enable deeper external scanning automatically:
 
 ```bash
-scopeforge
-# Or:
-sf
+# Static analysis, secrets, dependencies, recon, and headless browser evidence:
+semgrep | bandit | gitleaks | trivy | nmap | nuclei | rg
+uv sync --extra browser   # enables Playwright capture_screenshot
 ```
 
-ScopeForge will launch directly into the dark-themed reactive terminal UI.
+### 3. Launch the Interactive TUI or CLI
+
+```bash
+# Interactive Textual TUI (Claude Code / Open Code ergonomics):
+sf
+# or:
+scopeforge
+
+# Deterministic CLI / JSON-RPC engine entrypoints:
+scopeforge init && scopeforge doctor
+scopeforge run start --mode plan
+scopeforge-engine --stdio
+```
 
 ---
 
-## ⌨️ Modern Terminal Shortcuts
+## 🛡️ Security Controls & Execution Modes
 
-ScopeForge uses standard modern terminal `Ctrl+[key]` bindings:
+| Mode | Target Egress | Allowed Operations |
+|---|---|---|
+| `plan` *(default)* | **Zero egress** | Threat modeling, workspace inspection, `map_attack_surface`, `trace_code_symbols`, `sast_code_audit`, `parse_security_artifact` |
+| `artifacts` | **Zero egress** | Offline audit of local HAR, Burp XML, OpenAPI, GraphQL, ZIP/TAR archives, cached CVEs, and evidence diffs |
+| `live` | **Policy-gated** | Authorized targets only (DNS-pinned TLS HTTP via `Egress`, actor-isolated `actor_sessions`, operator-approved active probes & PoCs) |
+
+Core guarantees enforced below the LLM layer:
+- **No LLM Self-Authorization**: Removed dynamic scope-broadening tools and disabled prompt URL auto-scraping. Scope changes require explicit operator action (`/scope add <target>` or policy config).
+- **Multi-Actor Isolation**: `SecurityRuntimeContext.actor_sessions` injects per-actor `Authorization`/`Cookie`/`X-Actor` credentials at execution time without leaking secret tokens into prompts, tool outputs, or evidence logs.
+- **Workspace Confinement**: File tools (`view_file`, `edit_file`, `write_file`, `append_file`, `store_large_file`, `grep_search`) block credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.scopeforge/providers.yaml`, `.git/hooks`) and confine writes to active workspace/temp roots.
+
+---
+
+## 🛠️ Autonomous Security & Coding Tools
+
+### Security Analysis & Verification
+- `map_attack_surface`: Indexes languages, frameworks (FastAPI, Flask, Django, Express, Next.js, Go, stdlib `http.server`), HTTP routes, auth-guard hints, lockfiles, and available external scanners in one pass.
+- `trace_code_symbols`: Resolves AST/declaration definitions and cross-file call/reference sites with exact `file:line` snippets.
+- `sast_code_audit`: Intra-procedural Python AST taint tracking (SQLi, CMDi, SSRF, path traversal, SSTI, deserialization, JWT `verify=False`, weak crypto, unauthenticated/IDOR route handlers), JS/TS & Go sink checks, secret scanning, and optional `semgrep`/`bandit`.
+- `cve_advisory_search`: Parses `requirements*.txt` / `package-lock.json` / manifests and queries OSV/NVD with local disk cache (offline-safe in `plan`/`artifacts` modes).
+- `parse_security_artifact` & `diff_security_evidence`: Offline HAR, Burp XML, OpenAPI, GraphQL SDL, and archive parsers plus structural JSON/text evidence diffs.
+- `falsifiable_poc_runner` & `verify_finding_proof`: Executes baseline vs. single-variable HTTP differential experiments over DNS-pinned `Egress`, stores SHA-256 `EvidenceVault` entries, and validates claims with `ProofGate`.
+- `recon_port_scan` & `web_surface_probe`: Policy-bounded async TCP/TLS inspection and HTTP surface profiling.
+
+### Coding, Context & Telemetry
+- `view_file` (line-paged), `edit_file` (`replace_all` support), `write_file` / `append_file` / `store_large_file` (chunked anti-truncation writes), `glob_files`, `grep_search` (context lines + binary skip), `git_status_tool` / `git_diff_tool` / `git_commit_tool`, `bash_cli`, `capture_screenshot`, and `google_web_search`.
+- Concurrent execution in `MultiAgentSecOpsOrchestrator` for read-only parallel tool batches while preserving sequential ordering for writes, approvals, and state mutations.
+- Persisted **SQLite FTS5 + BM25** security RAG (`.scopeforge/rag_store/rag.db`), persistent **SecWiki** markdown memory (`.scopeforge/wiki/`), and persistent stdio **MCP** client sessions with dynamic Pydantic argument schemas.
+
+---
+
+## 🤖 Multi-Agent Team & TUI Shortcuts
+
+ScopeForge orchestrates specialized LangGraph nodes (`Supervisor`, `DevAgent`, `ReconAgent`, `AuditAgent`, `ExploitAgent`, `ReportAgent`, plus custom agents) over an A2A message bus.
 
 | Shortcut | Secondary | Action | Description |
 |:---:|:---:|:---|:---|
-| <kbd>Ctrl+M</kbd> | <kbd>F1</kbd> | **Model Switcher** | Open live model picker, filter presets, or configure custom endpoints |
-| <kbd>Ctrl+H</kbd> | <kbd>F2</kbd> | **Help Cheatsheet** | Show all slash commands, shortcuts, and agent roles |
-| <kbd>Ctrl+O</kbd> | <kbd>F3</kbd> | **Toggle SecOps Mode** | Cycle policy gates (`plan` ↔ `live` ↔ `artifacts`) |
-| <kbd>Ctrl+B</kbd> | <kbd>F4</kbd> | **Toggle Sidebar** | Expand or collapse agent telemetry and finding ledger |
-| <kbd>Ctrl+W</kbd> | <kbd>F5</kbd> | **SecOps Wiki** | Open persistent knowledge base and user preferences |
-| <kbd>Ctrl+Y</kbd> | <kbd>F6</kbd> | **Copy Last Response** | Copy the latest AI response to system clipboard |
-| <kbd>Ctrl+T</kbd> | <kbd>F7</kbd> | **Toggle Native Mouse** | Switch between TUI clicks and terminal text selection |
-| <kbd>Ctrl+L</kbd> | — | **Clear Screen** | Clear conversation stream and reset buffer |
-| <kbd>Ctrl+Q</kbd> | — | **Quit** | Safely exit ScopeForge |
+| <kbd>Ctrl+M</kbd> | <kbd>F1</kbd> | **Model Switcher** | Switch presets (`OpenRouter`, `Groq`, `Anthropic`, `OpenAI`, `Ollama`, `mock-secops`) or custom endpoints |
+| <kbd>Ctrl+H</kbd> | <kbd>F2</kbd> | **Help Cheatsheet** | Show slash commands, shortcuts, and agent roles |
+| <kbd>Ctrl+O</kbd> | <kbd>F3</kbd> | **Toggle SecOps Mode** | Cycle policy gates (`plan` ↔ `artifacts` ↔ `live`) |
+| <kbd>Ctrl+B</kbd> | <kbd>F4</kbd> | **Toggle Sidebar** | Expand/collapse telemetry, scope, and verified findings ledger |
+| <kbd>Ctrl+W</kbd> | <kbd>F5</kbd> | **SecOps Wiki** | View/edit persistent targets, preferences, and playbooks |
+| <kbd>Ctrl+Y</kbd> | <kbd>F6</kbd> | **Copy Last Response** | Copy latest response to clipboard (`/copy findings`, `/copy code`, `/copy all`) |
+| <kbd>Ctrl+T</kbd> | <kbd>F7</kbd> | **Toggle Native Mouse** | Toggle mouse reporting vs terminal text selection |
+| <kbd>Ctrl+L</kbd> | — | **Clear Screen** | Clear stream and reset chat buffer |
+| <kbd>Ctrl+Q</kbd> | — | **Quit** | Exit ScopeForge cleanly |
 
 ---
 
-## 🤖 Multi-Agent Team (LangGraph)
+## ⚠️ Authorized Use & License
 
-ScopeForge routes tasks dynamically to specialized autonomous agents:
-
-- 🧠 **Supervisor**: General architecture, system management, code discussion, and high-level strategy.
-- 💻 **DevAgent**: Local code workspace operations, terminal sandbox commands, skill installation, and live web research.
-- 🛰️ **ReconAgent**: Passive & active reconnaissance, port discovery telemetry, and attack surface enumeration.
-- 🔬 **AuditAgent**: Static code auditing (SAST), CVE advisory correlation, and OWASP vulnerability identification.
-- ⚡ **ExploitAgent**: Controlled proof-of-concept (PoC) validation within strict authorized bounds.
-- 📋 **ReportAgent**: Executive SecOps summary, CVSS scoring, and remediation action plans.
-
-Agents communicate asynchronously using the cryptographically verified **Agent-to-Agent (A2A) Protocol Bus**.
-
----
-
-## 🛠️ LangChain Autonomous Tool-Calling Harness
-
-ScopeForge provides real autonomous tool execution through LangChain:
-- **Autonomous Tool Binding**: Models (`OpenRouter`, `Groq`, `DeepSeek`, `Claude`, `OpenAI`) are automatically bound to the complete toolsuite and active MCP tools via `chat_model.bind_tools()`.
-- **Iterative Tool Execution**: The harness detects `tool_calls`, executes tools safely via the ScopeGate middleware pipeline, feeds `ToolMessage` outputs back into context, and synthesizes answers iteratively.
-- **Built-in Tools**:
-  - `bash_cli`: Sandboxed shell execution with dangerous-pattern blocking.
-  - `google_web_search`: Live web search for fast technical lookups.
-  - `view_file` / `write_file` / `edit_file`: Surgical code workspace inspection and editing.
-  - `glob_files` / `grep_search`: Fast repository pattern discovery.
-  - `git_status_tool` / `git_diff_tool` / `git_commit_tool`: Git version control operations.
-  - `recon_port_scan` / `web_surface_probe`: Perimeter discovery tools.
-  - `sast_code_audit` / `cve_advisory_search`: Vulnerability triage tools.
-
----
-
-## 🌐 Model Support & Custom API Configuration
-
-ScopeForge supports any OpenAI-compatible, Anthropic, or Ollama provider:
-
-### Quick Presets (Zero Setup):
-- `openrouter-free`: Meta-router for high-availability free frontier models (`openrouter/free`).
-- `openrouter-free-nemotron`: NVIDIA Nemotron 550B Free.
-- `groq-llama3`: Llama 3.3 70B on Groq Ultra-Fast inference.
-- `ollama-llama3`: Offline local models via Ollama.
-
-### Custom Endpoints & Third-Party Proxies:
-Open the Model Switcher (<kbd>Ctrl+M</kbd>) or use slash commands:
-
-```text
-/model
-/config set key <API_KEY>
-/config set model <MODEL_ID>
-/config set base <CUSTOM_URL>
-```
-
-ScopeForge features native paste de-duplication and custom endpoint normalization (no forced path appending).
-
----
-
-## ⇄ Agent-to-Agent (A2A) Protocol Bus & Subagents
-
-ScopeForge implements first-class Agent-to-Agent collaboration inspired by modern autonomous multi-agent architectures:
-
-- **Dynamic Subagent Invocation**: Use `invoke_subagent(agent_name, task)` to delegate tasks to `recon`, `audit`, `exploit`, `report`, or `dev`.
-- **A2A Message Broadcasting**: Use `send_a2a_message(recipient, intent, message)` to broadcast evidence, handovers, and results across the bus.
-- **Interactive Telemetry**:
-  ```text
-  /a2a                                    # View registered agents, bus status, and recent message table
-  /a2a send <agent> <intent> <message>    # Manually dispatch an A2A message
-  /agent <name>                           # Direct next task to a specific specialist agent
-  ```
-
----
-
-## 🔌 Model Context Protocol (MCP) & Extensible Skills
-
-### Model Context Protocol (MCP):
-ScopeForge connects directly to external MCP servers:
-```text
-/mcp                                    # List all configured MCP servers & status
-/mcp tools                              # View active tools registered across all MCP servers
-/mcp add <name> <command>               # Add and immediately enable an MCP server
-/mcp remove <name>                      # Remove an MCP server
-/mcp enable <name>                      # Enable an existing server
-/mcp disable <name>                     # Disable an existing server
-```
-Models can also invoke `add_mcp_server` and `list_mcp_servers` autonomously as LangChain tools.
-
-### Extensible Skills (`SKILL.md`):
-Install custom domain playbooks and guidelines directly from GitHub:
-```text
-/skill install https://github.com/Jakeschincariol/linkedin-agent-skill.git
-/skill add my-playbook [description]    # Create a new custom skill template
-/skill list                             # Discover all available local skills
-/skill <name>                           # Toggle skill activation
-```
-Skills are automatically cloned, loaded into `.scopeforge/skills/` and `~/.scopeforge/skills/`, and dynamically injected into the model prompt when relevant keywords are triggered.
-
----
-
-## ⚡ Long-Running Multi-Step Task Execution
-
-Unlike basic wrappers that terminate prematurely after 2-4 tool calls, ScopeForge is built for real developer and security tasks:
-- **Up to 25 Autonomous Iterations**: Run complete multi-step workflows (e.g. cloning a repository, installing skills, writing code, running tests, fixing errors, and auditing) without premature termination.
-- **Graceful Synthesis Safeguard**: If an iteration budget is reached, ScopeForge automatically synthesizes all tool observations and outputs into a coherent, comprehensive final answer rather than cutting off in the middle.
-- **Clean Token Streaming**: Token streaming seamlessly transitions between text generation and tool execution callouts with zero dropped chunks or duplicate messages.
-
----
-
-## 🛡️ ScopeGate Rules of Engagement (RoE)
-
-ScopeForge operates under 3 strict enforcement modes:
-1. **PLAN (`plan`)**: Zero network egress. Generates falsifiable hypotheses, models attack surface, and plans audits.
-2. **ARTIFACTS (`artifacts`)**: Inspects locally supplied source code, HAR files, and logs without external traffic.
-3. **LIVE (`live`)**: Network tools enabled strictly against authorized scope domains and IPs.
-
----
-
-## 📜 License
-
+Only target systems and applications for which you hold explicit written authorization. Empty or omitted scope always denies live egress by default.  
 Licensed under the **Apache License, Version 2.0**.

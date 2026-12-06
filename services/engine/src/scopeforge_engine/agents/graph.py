@@ -1475,10 +1475,10 @@ class MultiAgentSecOpsOrchestrator:
                     full_chunks = []
                     accumulated_stream = ""
                     model_to_call = chat_model
-                    current_msgs = fallback_msgs
+                    attempt_msgs = fallback_msgs
 
                     try:
-                        async for chunk in chat_model.astream(current_msgs):
+                        async for chunk in chat_model.astream(attempt_msgs):
                             full_chunks.append(chunk)
                             txt = _extract_chunk_text(getattr(chunk, "content", ""))
                             if txt:
@@ -1496,8 +1496,9 @@ class MultiAgentSecOpsOrchestrator:
                 # Attempt 3: If streaming still yielded 0 chunks or raised an error (e.g. proxy does not
                 # support SSE streaming at all), fall back to direct non-streaming ainvoke().
                 if not full_chunks:
+                    invoke_msgs = fallback_msgs if not native_tools_supported else current_msgs
                     try:
-                        direct_chunk = await chat_model.ainvoke(current_msgs)
+                        direct_chunk = await chat_model.ainvoke(invoke_msgs)
                         if direct_chunk and (getattr(direct_chunk, "content", None) or getattr(direct_chunk, "tool_calls", None)):
                             full_chunks = [direct_chunk]
                             txt = _extract_chunk_text(getattr(direct_chunk, "content", ""))
@@ -1509,9 +1510,9 @@ class MultiAgentSecOpsOrchestrator:
                                     cb(agent_name.lower(), txt)
                     except Exception as inv_err:
                         try:
-                            simplified_msgs = [m for m in current_msgs if isinstance(m, (SystemMessage, HumanMessage))]
+                            simplified_msgs = [m for m in invoke_msgs if isinstance(m, (SystemMessage, HumanMessage))]
                             if not simplified_msgs:
-                                simplified_msgs = current_msgs
+                                simplified_msgs = invoke_msgs
                             direct_chunk = await chat_model.ainvoke(simplified_msgs)
                             if direct_chunk and (getattr(direct_chunk, "content", None) or getattr(direct_chunk, "tool_calls", None)):
                                 full_chunks = [direct_chunk]
