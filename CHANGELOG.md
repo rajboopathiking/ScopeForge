@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to ScopeForge are documented in this file.
+
+## [0.1.27] — 2026-12-06
+
+### Security Hardening & Kernel Unification
+- **Fail-Closed Scope & Policy Integration**: Empty default `ScopeGateConfig.scopes = []` (`loader.py`), disabled prompt URL scraping (`auto_adapt=False`), removed LLM-accessible `add_authorized_scope` tool, and delegated destination + SSRF/RFC1918/metadata checks in `ScopeGateMiddleware` directly to `policy.py`. Gated `bash_cli`, `bash_security_exec`, `capture_screenshot`, target-bound `google_web_search`, and `mcp_*`.
+- **Fail-Closed Approvals, Redaction & Audit Chain**: Updated `ApprovalGateMiddleware` to deny when `approval_callback is None`, wired live `ApprovalModal` handling in TUI (`tui/app.py`) and interactive confirmation in CLI (`cli.py`), implemented `RedactionMiddleware.before_llm()` scrubbing (relaxed only for local endpoints), stopped exporting `providers.yaml` secrets into global `os.environ`, and added hash-chained audit integrity (`AuditLoggingMiddleware.verify_chain()`).
+- **DNS-Rebinding Pinning & Cross-Origin Header Hygiene**: Added `Decision.resolved_ips` in `policy.py`, pinned socket IP resolution via `_make_pinned_client` (`egress.py`), enabled TLS verification by default (`verify_tls=True`), fixed `action_headers()` to preserve authorized initial headers + explicit `X-Actor` while letting `strip_auth_headers()` strip credentials strictly cross-origin.
+- **OS Sandboxing & Workspace Path Confinement**: Added stdlib-only `sandbox.py` (`clean_env`, `detect_sandbox_backend`, `sandbox_status`, macOS Seatbelt / Linux `bwrap`/`unshare`, POSIX rlimits) wired across `tools.py`, `code_tools.py`, `sec_tools/tools.py`, and `mcp.py`. Added `_validate_workspace_path` blocking credential dotfiles (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.scopeforge/providers.yaml`, `.git/hooks`) and confining writes to workspace/temp directories.
+
+### Real Security Tools, Code Intelligence & RAG/MCP Upgrades
+- **Replaced Mock Outputs**: Replaced stubbed `recon_port_scan`, `web_surface_probe`, `sast_code_audit`, `cve_advisory_search`, `falsifiable_poc_runner`, and hardcoded `FIND-001`–`003` displays with real async banner/TLS/Egress inspection, lockfile + OSV/NVD lookup, real baseline-vs-variant HTTP PoC execution + `ProofGate` validation, and isolated `SecurityRuntimeContext.actor_sessions` credential injection.
+- **Code Intelligence & Intra-Procedural SAST**: Added `map_attack_surface` (frameworks, HTTP routes, auth-guard hints, lockfiles, scanner availability) and `trace_code_symbols` in `artifact_tools.py`; upgraded `sast_code_audit` with Python intra-procedural taint analysis (SQLi, CMDi, SSRF, path traversal, SSTI, JWT `verify=False`, missing-auth/IDOR route detection) and JS/TS/Go sink rules; upgraded `edit_file(replace_all=...)` and `grep_search(context_lines=...)`.
+- **Persistent MCP, SQLite FTS5 RAG & Parallel Tool Batches**: Added persistent stdio JSON-RPC sessions + Pydantic schemas in `mcp.py`/`mcp_bridge.py`, replaced RAG backend in `rag/engine.py` with offline SQLite FTS5 + BM25 (removing heavy SQLAlchemy/LlamaIndex import overhead), and added concurrent execution for read-only tool batches in `MultiAgentSecOpsOrchestrator`.
+
+### Packaging & Documentation
+- Synchronized package version (`0.1.27`) across `services/engine/pyproject.toml` and `scopeforge_engine/__init__.py`, added PyPI `[project.urls]`, and refreshed `README.md`, `services/engine/README.md`, `docs/tools.md`, and `docs/cybersecurity_harness_comparison.md`.
+- Added `services/engine/tests/test_security_hardening.py` and updated legacy mock assertions in `test_new_suite.py` and `test_clipboard.py`.
+
+## [0.1.26] — Previous Release
+- Resolved Python 3.11 f-string syntax issue in `cli.py` (fixed missing `ProviderType` import in `0.1.27` hardening pass).
+
+## [0.1.25] — Previous Release
+- Added session resume/context UX, compact tool cards, and hardware telemetry banner.
+
+## [0.1.24] — Previous Release
+- Added rich markdown streaming, text tool extraction, plan mode approval gate foundation, and Cython Shadow import compatibility guard.

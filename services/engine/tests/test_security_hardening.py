@@ -516,6 +516,7 @@ def test_multi_actor_sessions_idor_without_token_leakage(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_parallel_read_only_tool_execution_preserves_order(tmp_path):
     from langchain_core.messages import ToolMessage
+    from scopeforge_engine.agents.graph import _stream_callback_var
     from scopeforge_engine.agents.state import AgentState
     from scopeforge_engine.sec_tools.code_tools import grep_search, view_file
 
@@ -538,10 +539,23 @@ async def test_parallel_read_only_tool_execution_preserves_order(tmp_path):
                     ],
                 )
             else:
-                yield AIMessage(content="Parallel audit complete.", usage_metadata={"input_tokens": 42, "output_tokens": 11})
+                yield AIMessage(
+                    content="Parallel audit complete.",
+                    usage_metadata={"input_tokens": 42, "output_tokens": 11, "total_tokens": 53},
+                )
 
     orch.provider_mgr.get_chat_model = lambda: MockParallelModel()
     orch.provider_mgr.get_active_config = lambda: type("C", (), {"provider": "mock", "model": "mock-parallel", "name": "mock"})()
+
+    events = []
+
+    def _on_evt(agent, payload):
+        try:
+            obj = json.loads(payload)
+            if obj.get("__type__") == "tool_result":
+                events.append((obj["name"], obj["result"]))
+        except Exception:
+            pass
 
     state = AgentState(
         messages=[HumanMessage(content="inspect files")],
@@ -553,15 +567,20 @@ async def test_parallel_read_only_tool_execution_preserves_order(tmp_path):
         max_iterations=5,
         token_usage={"input_tokens": 0, "output_tokens": 0},
     )
-    res = await orch._execute_react_agent_loop(
-        agent_name="audit",
-        system_prompt="Audit cleanly.",
-        tools=[view_file, grep_search],
-        state=state,
-        max_iterations=5,
-    )
-    tool_msgs = [m for m in res["messages"] if isinstance(m, ToolMessage)]
-    assert [m.name for m in tool_msgs] == ["view_file", "grep_search"]
-    assert "alpha_fn" in tool_msgs[0].content
-    assert "marker_one" in tool_msgs[1].content
+    tok = _stream_callback_var.set(_on_evt)
+    try:
+        res = await orch._execute_react_agent_loop(
+            agent_name="audit",
+            system_prompt="Audit cleanly.",
+            tools=[view_file, grep_search],
+            state=state,
+            max_iterations=5,
+        )
+    finally:
+        _stream_callback_var.reset(tok)
+
+    assert [name for name, _ in events] == ["view_file", "grep_search"]
+    assert "alpha_fn" in events[0][1]
+    assert "marker_one" in events[1][1]
+    assert "Parallel audit complete" in res["messages"][-1].content
     assert res["token_usage"]["output_tokens"] == 11

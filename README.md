@@ -1,164 +1,120 @@
-# ScopeForge — authorized bug-bounty research & deliberate practice harness
+# ScopeForge — Fail-Closed Cybersecurity Research & Coding Agent Harness
 
-> Working name. Independent, open-source, model-agnostic CLI/TUI agent harness.
-> See `plan.md` for the implementation-ready product + engineering plan.
+> Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
 
-**Status:** All phases implemented (0–9) — see `docs/` and `plan.md` §13
-**Languages:** TypeScript (UI, `apps/terminal`) + Python (engine, `services/engine`)
-**License:** Apache-2.0
-**Execution context:** plan only; no target systems contacted (labs are local fixtures).
+**Version:** `0.1.27`  
+**Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
+**License:** Apache-2.0  
+**Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)
 
-## Promise
+---
 
-Turn an authorized program + researcher-controlled fixtures into a bounded queue
-of experiments, preserve evidence, challenge weak conclusions, teach reproducible reports.
+## Core Architecture & Security Guarantees
 
-Core object: **authorized engagement containing falsifiable test cases + evidence** — not a chat.
+1. **Deterministic Policy Kernel (`services/engine/src/scopeforge_engine/policy.py`)**:
+   - Empty scope (`[]`) fails closed everywhere; prompts and tool outputs never alter authorized targets.
+   - `ScopeGateMiddleware` (`middleware/scope_gate.py`) delegates URL/host/CIDR matching, IP blocking (`BLOCKED_NETWORKS`, `METADATA_IPS`), HTTP budgets, and target-bound `bash_cli`/`mcp_*`/`capture_screenshot` calls directly to `policy.py`.
+2. **DNS-Pinned Egress (`services/engine/src/scopeforge_engine/egress.py`)**:
+   - Resolves DNS during `policy.decide()`, records `Decision.resolved_ips`, pins verified IPs at connect time (`_make_pinned_client`) to defeat DNS rebinding, enforces TLS verification (`verify_tls=True` default), re-authorizes every redirect hop, and strips credential headers cross-origin (`strip_auth_headers`).
+3. **OS Sandboxing, Approval Gate, Redaction & Audit Chain**:
+   - `sandbox.py` strips environment secrets (`clean_env`) and wraps subprocesses (`sandbox-exec`, `bwrap`, `unshare`, POSIX rlimits).
+   - `ApprovalGateMiddleware` fails closed when `approval_callback is None` and gates sensitive tools, `mcp_*`, MCP/skill installation, and destructive/network shell commands.
+   - `RedactionMiddleware` applies `before_llm` secret scrubbing cleanly unless running on explicitly local endpoints (`OLLAMA` / `MOCK` / `localhost`).
+   - `AuditLoggingMiddleware` writes sanitized SHA-256 hash-chained JSONL logs (`verify_chain()`).
+4. **Zero-Fabrication Evidence & Falsifiable PoC Discipline**:
+   - Real baseline-vs-variant HTTP execution (`falsifiable_poc_runner`) with isolated multi-actor credential injection (`SecurityRuntimeContext.actor_sessions`), structural JSON/text/header diffing (`diff_security_evidence`), immutable SHA-256 `EvidenceVault` artifacts (`evidence.py`), and deterministic `ProofGate` validation (`proof_gate.py`, `verify_finding_proof`).
+   - Built-in code intelligence & SAST (`map_attack_surface`, `trace_code_symbols`, `sast_code_audit` with intra-procedural Python AST taint tracking and multi-language sink/IDOR checks, plus optional `semgrep`, `bandit`, `gitleaks`, `trivy`, `nmap`, `nuclei`, `rg`).
+5. **Two-Process Protocol Spine**:
+   - TypeScript CLI/TUI (`apps/terminal`) communicates via NDJSON JSON-RPC 2.0 (`packages/protocol-schema`) with the Python engine (`scopeforge-engine --stdio`).
 
-## Architecture (two local processes)
+---
 
-1. **TypeScript CLI/TUI** (`apps/terminal`) — terminal experience, streaming display,
-   approvals, diffs, command parsing. Never contacts targets directly.
-2. **Python engine** (`services/engine`) — orchestration, model adapters, policy/scope
-   gate, tool execution, evidence, run state, coaching, reports. Only component allowed
-   to execute a security tool or contact a target.
-3. **JSON-RPC 2.0 over newline-delimited stdio** (`packages/protocol-schema` is source
-   of truth, generates `packages/protocol-ts` + Python models). No remote transport in MVP.
+## Execution Modes
 
-## Execution modes (badge always visible)
+| Mode | Target Network Egress | Permitted Operations |
+|---|---|---|
+| `plan` *(default)* | **Blocked** | Threat modeling, architecture mapping, source SAST, artifact parsing, hypothesis formulation |
+| `artifacts` | **Blocked** | Offline analysis of HAR, Burp XML, OpenAPI, GraphQL SDL, archives, lockfiles, and evidence diffs |
+| `live` | **Policy-gated** | Authorized scope only: DNS-pinned HTTP probes, multi-actor differential PoCs, operator-approved active checks |
 
-| Mode | Target contact |
-|---|---|
-| `plan` | Never — policy parsing, modeling, case design from supplied docs |
-| `artifacts` | Never — analyze supplied HAR/code/responses/screenshots |
-| `live` | Only after policy gate, bounded to exact authorized destinations |
+---
 
 ## Quickstart
 
-> Full setup with prerequisites, layout, providers, labs, verification, and troubleshooting: **[docs/setup.md](docs/setup.md)** — single copy-paste block in `docs/README.md`.
+### Install via PyPI (`pipx` / `pip` / `uvx`)
+
+```bash
+pipx install scopeforge
+# or: pip install scopeforge
+# or: uvx scopeforge
+
+# Launch interactive TUI:
+sf
+# or scriptable CLI:
+scopeforge init && scopeforge doctor
+scopeforge run start --mode plan
+```
+
+### From Source (Full Monorepo Dev Loop)
+
+> Full setup details: **[docs/setup.md](docs/setup.md)** and **[docs/README.md](docs/README.md)**
 
 ```bash
 pnpm install --frozen-lockfile
 uv sync --python 3.12 --all-extras --all-packages
 pnpm generate:protocol
-pnpm lint && pnpm test && uv run pytest && node scripts/generate-protocol.mjs --check
+pnpm lint && pnpm test
+uv run pytest services/engine/tests -q
+node scripts/generate-protocol.mjs --check
 ```
 
-### Modern Terminal UI (Claude Code & Open Code style)
-
-ScopeForge is available as a pip/PyPI package and launches directly from your command line:
-
-```bash
-# Install via pipx / pip:
-pip install scopeforge
-# Or run instantly with zero installation via uv:
-uvx scopeforge
-
-# Launch the interactive Claude Code style TUI:
-sf
-```
-
-**Key Capabilities:**
-- **Sleek Claude Code / Open Code Look & Feel**: Modern dark theme, status pills (`[Model]`, `[Mode]`, `[Scope]`, `[Tokens]`), collapsible tool cards, markdown rendering, and finding badges.
-- **Autonomous LangChain Tool Harness**: Real iterative tool calling loop (`bind_tools`) for bash execution (`bash_cli`), live web search (`google_web_search`), code inspection (`view_file`), surgical editing (`edit_file`), and dynamic security auditing.
-- **In-Terminal Model Switcher & Setup (<kbd>Ctrl+M</kbd>)**: Native `ContentSwitcher` model picker modal with live preset filtering and custom API endpoint setup (no duplicate screens or phantom focus).
-- **Zero-Duplicate Terminal Paste**: Two-layer paste debouncing and doubled string collapsing (`deduplicate_doubled_text`) eliminates terminal duplicate paste artifacts.
-- **OpenRouter Free Tier Integration**: Out-of-the-box zero-cost models (`openrouter/free`, `openrouter/free-nemotron`, `groq-llama3`, `ollama-llama3`).
-- **Modern `Ctrl+[key]` Keybindings**: Standard terminal shortcuts (`Ctrl+M`, `Ctrl+H`, `Ctrl+B`, `Ctrl+O`, `Ctrl+W`, `Ctrl+Y`, `Ctrl+T`, `Ctrl+L`, `Ctrl+Q`).
-- **Claude Code Slash Commands**: Full command suite including `/init` (`SCOPEFORGE.md` project memory), `/diff`, `/commit`, `/review`, `/search`, `/bash`, `/mcp`, `/skill`, `/compact`, `/doctor`, `/pr`, and `/cost`.
-- **LangGraph Multi-Agent Team**: `Supervisor`, `DevAgent`, `ReconAgent`, `AuditAgent`, `ExploitAgent`, `ReportAgent`, communicating via cryptographic A2A Protocol bus.
-- **LlamaIndex RAG & LLM Wiki**: Embedded cybersecurity knowledge base with `/rag` and persistent memory with `/wiki`.
-- **Model Context Protocol (MCP)**: Discover, register, and run tools from any MCP server via `/mcp`.
+### TUI Shortcuts & Commands
 
 | Shortcut | Secondary | Action | Description |
 |:---:|:---:|:---|:---|
-| <kbd>Ctrl+M</kbd> | <kbd>F1</kbd> | **Model Switcher** | Open live model picker, filter presets, or configure custom endpoints |
-| <kbd>Ctrl+H</kbd> | <kbd>F2</kbd> | **Help Cheatsheet** | Show all slash commands, shortcuts, and agent roles |
-| <kbd>Ctrl+O</kbd> | <kbd>F3</kbd> | **Toggle SecOps Mode** | Cycle policy gates (`plan` ↔ `live` ↔ `artifacts`) |
-| <kbd>Ctrl+B</kbd> | <kbd>F4</kbd> | **Toggle Sidebar** | Expand or collapse agent telemetry and finding ledger |
-| <kbd>Ctrl+W</kbd> | <kbd>F5</kbd> | **SecOps Wiki** | Open persistent knowledge base and user preferences |
-| <kbd>Ctrl+Y</kbd> | <kbd>F6</kbd> | **Copy Last Response** | Copy the latest AI response to system clipboard |
+| <kbd>Ctrl+M</kbd> | <kbd>F1</kbd> | **Model Switcher** | Switch model presets (`OpenRouter`, `Groq`, `Anthropic`, `OpenAI`, `Ollama`, `mock-secops`) or custom base URLs |
+| <kbd>Ctrl+H</kbd> | <kbd>F2</kbd> | **Help Cheatsheet** | Slash commands (`/scope`, `/mode`, `/a2a`, `/mcp`, `/skill`, `/rag`, `/wiki`, `/findings`, `/doctor`) |
+| <kbd>Ctrl+O</kbd> | <kbd>F3</kbd> | **Toggle SecOps Mode** | Cycle `plan` ↔ `artifacts` ↔ `live` |
+| <kbd>Ctrl+B</kbd> | <kbd>F4</kbd> | **Toggle Sidebar** | Show active scope, budgets, A2A trace, and verified findings ledger |
+| <kbd>Ctrl+W</kbd> | <kbd>F5</kbd> | **SecOps Wiki** | Edit persistent preferences, playbooks, and engagement notes (`.scopeforge/wiki/`) |
+| <kbd>Ctrl+Y</kbd> | <kbd>F6</kbd> | **Copy Last Response** | Copy output/code/findings to clipboard |
 | <kbd>Ctrl+T</kbd> | <kbd>F7</kbd> | **Toggle Native Mouse** | Switch between TUI clicks and terminal text selection |
-| <kbd>Ctrl+L</kbd> | — | **Clear Screen** | Clear conversation stream and reset buffer |
-| <kbd>Ctrl+Q</kbd> | — | **Quit** | Safely exit ScopeForge |
+| <kbd>Ctrl+L</kbd> | — | **Clear Screen** | Reset conversation viewport |
+| <kbd>Ctrl+Q</kbd> | — | **Quit** | Exit ScopeForge |
 
-**Documentation:**
-- **[Master Manual (docs/SCOPEFORGE_MANUAL.md)](docs/SCOPEFORGE_MANUAL.md)**: Exhaustive manual covering TUI, LangGraph, RAG, Wiki, Skills, MCP, RoE, and Benchmarks.
-- **[TUI Guide (docs/tui_guide.md)](docs/tui_guide.md)**: Full terminal UI navigation, layout, modern keybindings, slash commands, and in-terminal configuration center.
-- **[Models & Config (docs/models_and_config.md)](docs/models_and_config.md)**: In-terminal configuration center, OpenRouter Free models, provider setup, hot-swapping, and general Q&A.
-- **[Specialized Skills (docs/skills.md)](docs/skills.md)**: Creating custom skills (`SKILL.md`), YAML frontmatter, triggers, and auto-activation.
-- **[MCP Customization (docs/mcp.md)](docs/mcp.md)**: Connecting MCP stdio servers, permissions, and tool execution with ScopeGate.
-- **[Why ScopeForge is Better for Cybersecurity (docs/cybersecurity_harness_comparison.md)](docs/cybersecurity_harness_comparison.md)**: Architectural comparison against generic agents (Claude Code, CrewAI, PentestGPT).
+---
 
-CLI (every scriptable command supports `--json` / `--no-color`):
+## Provider & Engine Configuration
 
-```bash
-scopeforge init && scopeforge doctor
-scopeforge run start --mode plan            # or artifacts; live is Phase-5-gated
-scopeforge run list
-scopeforge case new --run run_0001 --check T02.1 --asset https://authorized.example \
-  --hypothesis "..." --expected-rule "..." --baseline "..." --changed "one variable" \
-  --observable "..." --stopping "..." --permission P-2026-09-15
-scopeforge tui --run run_0001              # plain backend (ADR-04); --plain/--once for pipes
-```
-
-Providers (Phase 3: OpenAI-compatible + DeepSeek preset + Anthropic-compatible + mock;
-Phase 8: native Gemini/Ollama, OpenRouter/Azure presets, optional LiteLLM bridge):
+ScopeForge natively supports OpenAI-compatible APIs, Anthropic (`/v1/messages` + custom gateways), Gemini, OpenRouter, Groq, local Ollama/vLLM, and `mock-secops` for offline verification:
 
 ```bash
 scopeforge provider add --name work --type deepseek --credential env:DEEPSEEK_API_KEY
-scopeforge provider test work              # presence + declared caps + live reachability
+scopeforge provider test work
 scopeforge models list
-scopeforge models inspect deepseek:deepseek-reasoner
-# Gemini / Ollama / presets via same add path:
-# scopeforge provider add --name g --type gemini --credential env:GEMINI_API_KEY
-# scopeforge provider add --name local --type ollama
-```
-
-See `docs/providers.md` (capability matrix, credentials, privacy),
-`docs/adr/ADR-07-provider-architecture.md` (why the core stays framework-free),
-and `docs/tools.md` (MCP trust, tool-wrapper SDK, HAR/Burp import).
-
-Run engine standalone (stdio JSON-RPC):
-
-```bash
 uv run scopeforge-engine --stdio
-node scripts/launcher.mjs --engine services/engine/src/scopeforge_engine/server.py
-uv run python scripts/sbom.py  # -> sbom.json + provenance.json
 ```
 
-See `docs/packaging.md` for install, launcher verification, version matrix,
-SBOM/provenance/signing, and offline install.
+Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25 (`.scopeforge/rag_store/rag.db`), avoiding remote embedding requirements. External MCP tools connect over persistent stdio JSON-RPC sessions with schema-derived argument validation and `ScopeGate` + `ApprovalGate` enforcement.
 
-Minimal transcript (each line = one JSON-RPC message):
+---
 
-```jsonl
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"0.1.0","client":"terminal/0.1.0"}}
-{"jsonrpc":"2.0","id":2,"method":"capabilities","params":{}}
-{"jsonrpc":"2.0","id":3,"method":"health","params":{}}
-```
+## Documentation Index
 
-See `docs/protocol.md`, `docs/architecture.md`, `docs/threat-model.md`,
-`docs/authorization.md`, and `evals/golden/` for the artifact-only T02 slice.
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.1.27` security hardening & verification suite updates)
+- **[docs/README.md](docs/README.md)** — Full documentation map
+- **[docs/setup.md](docs/setup.md)** — Prerequisites, layout, labs (`labs/tenancy-demo`), troubleshooting
+- **[docs/cybersecurity_harness_comparison.md](docs/cybersecurity_harness_comparison.md)** — Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks
+- **[docs/tools.md](docs/tools.md)** — Risk classes (`R0`–`R6`), `Egress`, external scanner manifests, AST taint SAST, and artifact tools
+- **[docs/authorization.md](docs/authorization.md)** & **[docs/threat-model.md](docs/threat-model.md)** — 12-step policy pipeline, SSRF/DNS rebinding defenses, trust boundaries
+- **[docs/evidence.md](docs/evidence.md)** & **[docs/methodology.md](docs/methodology.md)** — Immutable evidence, redaction, `ProofGate`, T01–T12 methodology
+- **[docs/packaging.md](docs/packaging.md)** — PyPI/npm packaging, SHA-256 launcher verification, SBOM/provenance
+- **[SECURITY.md](SECURITY.md)** & **[CONTRIBUTING.md](CONTRIBUTING.md)** — Responsible disclosure & contributor guide
 
-## Safe use
+---
 
-- Only test assets you are explicitly authorized to test. Empty scope = unknown, never unrestricted.
-- `plan` / `artifacts` modes have zero target egress by construction (integration-tested).
-- Live testing of public programs is beta-gated behind policy + egress + audit release gates.
-- See `SECURITY.md`.
+## Safe Use
 
-## Repo layout
-
-See `plan.md` §12 and `docs/setup.md` §3. Key dirs: `apps/terminal`, `services/engine`,
-`packages/protocol-schema`, `schemas/`, `docs/adr/`, `evals/golden/`, `tests/`, `labs/`.
-
-## Docs
-
-- **[docs/README.md](docs/README.md)** — index (setup → architecture → threat model → …)
-- **[docs/setup.md](docs/setup.md)** — prerequisites, quickstart, verification, troubleshooting
-- `docs/architecture.md`, `docs/threat-model.md`, `docs/authorization.md`, `docs/protocol.md`, `docs/development.md`
-- `docs/providers.md`, `docs/tools.md`, `docs/evidence.md`, `docs/methodology.md`, `docs/learning.md`, `docs/packaging.md`
-- `docs/adr/` — ADR-01 … ADR-07
-- `SECURITY.md`, `CONTRIBUTING.md` — reporting + contribution flow
-- `plan.md` — 1312-line implementation-ready spec (single source)
+- Empty scope = **unknown, denied by default**. Only run `live` assessments against targets you are explicitly authorized to test.
+- Never bypass `ProofGate` or treat unverified SAST/recon leads as confirmed vulnerabilities.
+- See [SECURITY.md](SECURITY.md) for vulnerability reporting.

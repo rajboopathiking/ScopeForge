@@ -56,8 +56,8 @@ def _validate_workspace_path(file_path: str, *, write: bool = False) -> Tuple[bo
     except OSError as exc:
         return False, Path("."), f"Unresolvable path '{file_path}': {exc}"
 
-    norm = "/" + str(resolved).lstrip("/").lower()
-    raw_norm = "/" + str(expanded).lstrip("/").lower()
+    norm = "/" + resolved.as_posix().lstrip("/").lower()
+    raw_norm = "/" + expanded.as_posix().lstrip("/").lower()
     for candidate in (norm, raw_norm):
         for marker in SENSITIVE_PATH_MARKERS:
             if marker in candidate or candidate.endswith(marker.rstrip("/")):
