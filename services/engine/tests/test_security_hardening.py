@@ -584,3 +584,31 @@ async def test_parallel_read_only_tool_execution_preserves_order(tmp_path):
     assert "marker_one" in events[1][1]
     assert "Parallel audit complete" in res["messages"][-1].content
     assert res["token_usage"]["output_tokens"] == 11
+
+
+def test_cli_prompt_alignment_and_mock_hygiene(tmp_path):
+    from scopeforge_engine.cli import ScopeForgeCLI
+    from scopeforge_engine.llm_providers.mock import MockSecOpsChatModel
+
+    assert os.environ.get("PYDANTIC_DISABLE_PLUGINS") == "__all__"
+
+    cli = ScopeForgeCLI(mode="plan", scope=[])
+    w = cli._prompt_box_width()
+    top_text = "".join(t for _, t in cli.get_prompt_text().formatted_text)
+    top_border = top_text.splitlines()[0]
+    bottom_border = f"╰{'─' * (w - 2)}╯"
+    assert len(top_border) == len(bottom_border) == w
+
+    cli.pending_agent = "audit"
+    top_agent = "".join(t for _, t in cli.get_prompt_text().formatted_text).splitlines()[0]
+    assert len(top_agent) == w
+
+    mock_llm = MockSecOpsChatModel()
+    hi_reply = mock_llm.invoke([HumanMessage(content="hi")]).content
+    assert "reproducable" not in hi_reply.lower()
+    assert "offline mock" in hi_reply.lower()
+
+    scan_reply = mock_llm.invoke([HumanMessage(content="scan authorized.example")]).content
+    assert "nginx/1.24.0" not in scan_reply
+    cve_reply = mock_llm.invoke([HumanMessage(content="search CVE-2024-3400")]).content
+    assert "CVE-2024-3400" not in cve_reply or "never fabricates" in cve_reply.lower()

@@ -2,6 +2,13 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [0.1.29] — 2026-12-06
+
+### CLI UX Alignment, Startup Warning Fix & Mock Hygiene
+- **CLI Banner & Prompt Box Alignment (`cli.py`)**: Aligned welcome `Panel`, top `╭─ [MODE] ...╮`, and bottom `╰...╯` prompt rules to identical width (`_prompt_box_width()`), replaced blank empty `Scope:` output with `(none — empty scope denied; use /scope add <target>)`, corrected `"SQLite FTS5 RAG online"` label, and added `"artifacts"` to CLI `--mode` choices.
+- **Startup Warning Suppression (`__init__.py`, `cli.py`)**: Set `PYDANTIC_DISABLE_PLUGINS=__all__` (and filtered Pydantic entrypoint plugin warnings) before `pydantic`/`langchain` imports so broken third-party plugins (e.g., `logfire-plugin` version skew) do not pollute terminal output on startup.
+- **Offline Mock Hygiene & Test Config Isolation (`llm_providers/mock.py`, `tests/conftest.py`)**: Removed residual synthetic nginx/SQLi/CVE outputs from `MockSecOpsChatModel`, fixed typo (`reproducible`), made greeting replies concise, and isolated `SCOPEFORGE_HOME` during `pytest` runs so test suites never overwrite the workspace `.scopeforge/providers.yaml`.
+
 ## [0.1.28] — 2026-12-06
 
 ### Cross-Platform Linux Sandbox Fix & CI/PyPI Release

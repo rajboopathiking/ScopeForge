@@ -12,10 +12,13 @@ import asyncio
 import json
 import os
 import platform
+import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+os.environ.setdefault("PYDANTIC_DISABLE_PLUGINS", "__all__")
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from prompt_toolkit import PromptSession
@@ -437,20 +440,31 @@ class ScopeForgeCLI:
             self.console.print("\n[dim red]Action rejected by operator.[/dim red]")
             return False
 
+    @staticmethod
+    def _prompt_box_width() -> int:
+        cols = shutil.get_terminal_size((80, 20)).columns
+        return max(48, min(cols - 4, 88))
+
     def print_banner(self):
         """Render a clean Claude Code & AGY style header banner."""
+        w = self._prompt_box_width()
         active_cfg = self.provider_mgr.get_active_config()
         mode_color = {
             "plan": "green",
+            "artifacts": "cyan",
             "audit": "cyan",
             "redteam": "yellow",
             "blueteam": "blue",
             "live": "red",
         }.get(self.sec_mode.lower(), "green")
 
-        scopes_str = ", ".join(self.current_scope[:3])
-        if len(self.current_scope) > 3:
-            scopes_str += f" (+{len(self.current_scope) - 3} more)"
+        if self.current_scope:
+            scopes_str = ", ".join(self.current_scope[:3])
+            if len(self.current_scope) > 3:
+                scopes_str += f" (+{len(self.current_scope) - 3} more)"
+            scope_display = f"[bold yellow]{scopes_str}[/]"
+        else:
+            scope_display = "[dim](none — empty scope denied; use /scope add <target>)[/dim]"
 
         cwd_str = os.getcwd()
         if len(cwd_str) > 42:
@@ -464,16 +478,17 @@ class ScopeForgeCLI:
             f"[dim]· Autonomous Agent Harness & Coding Assistant[/dim]\n\n"
             f"[bold]Model:[/]    [bold white]{active_cfg.name}[/] [dim]({_display_model_id(active_cfg)})[/dim]\n"
             f"[bold]Mode:[/]     [bold {mode_color}][{self.sec_mode.upper()}][/] [dim](ScopeGate RoE sandbox)[/dim]\n"
-            f"[bold]Scope:[/]    [bold yellow]{scopes_str}[/]\n"
+            f"[bold]Scope:[/]    {scope_display}\n"
             f"[bold]Dir:[/]      [dim]{cwd_str}[/]\n"
-            f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_count} MCP servers · RAG vector store online[/dim]\n\n"
-            f"[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to switch · [bold white]/model[/] to change active LLM[/dim]"
+            f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_count} MCP servers · SQLite FTS5 RAG online[/dim]\n\n"
+            f"[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to cycle · [bold white]/model[/] to switch LLM[/dim]"
         )
 
         self.console.print()
         self.console.print(
             Panel(
                 banner_content,
+                width=w,
                 border_style="bright_blue",
                 box=ROUNDED,
                 padding=(1, 2),
@@ -483,14 +498,12 @@ class ScopeForgeCLI:
 
     def get_prompt_text(self) -> HTML:
         """Generate sleek Claude Code-style enclosed input box outline."""
-        import shutil
-
-        cols = shutil.get_terminal_size((80, 20)).columns
-        w = max(40, min(cols - 4, 88))
+        w = self._prompt_box_width()
 
         mode_str = self.sec_mode.upper()
         mode_color = {
             "plan": "ansigreen",
+            "artifacts": "ansicyan",
             "audit": "ansicyan",
             "redteam": "ansiyellow",
             "blueteam": "ansiblue",
@@ -498,8 +511,10 @@ class ScopeForgeCLI:
         }.get(self.sec_mode.lower(), "ansigreen")
 
         agent_tag = f" <ansimagenta>[{self.pending_agent}]</ansimagenta>" if self.pending_agent else ""
-        tag_len = len(mode_str) + 4 + (len(self.pending_agent) + 3 if self.pending_agent else 0)
-        bar_len = max(5, w - tag_len - 5)
+        # Exact visible character width before trailing '─...╮':
+        # '╭─ ' (3) + '[MODE]' (len+2) + optional ' [agent]' (len+3) + ' ' (1)
+        prefix_cols = 3 + (len(mode_str) + 2) + (len(self.pending_agent) + 3 if self.pending_agent else 0) + 1
+        bar_len = max(4, w - prefix_cols - 1)
 
         top_line = (
             f"<ansibrightblack>╭─ </ansibrightblack>"
@@ -1418,10 +1433,8 @@ class ScopeForgeCLI:
                 user_input = await self.session.prompt_async(self.get_prompt_text())
                 last_ctrl_c_time = 0.0
 
-                import shutil
-                cols = shutil.get_terminal_size((80, 20)).columns
-                w = max(40, min(cols - 4, 88))
-                self.console.print(f"[dim bright_black]╰{'─' * (w + 1)}╯[/dim bright_black]")
+                w = self._prompt_box_width()
+                self.console.print(f"[dim bright_black]╰{'─' * (w - 2)}╯[/dim bright_black]")
 
                 text = user_input.strip()
                 if not text:
@@ -1523,7 +1536,7 @@ def main():
         "-m",
         "--mode",
         default="plan",
-        choices=["plan", "audit", "redteam", "blueteam", "live"],
+        choices=["plan", "artifacts", "audit", "redteam", "blueteam", "live"],
         help="ScopeGate operational mode (default: plan)",
     )
     parser.add_argument(

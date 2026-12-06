@@ -2,7 +2,7 @@
 
 > Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
 
-**Version:** `0.1.28`  
+**Version:** `0.1.29`  
 **Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
 **License:** Apache-2.0  
 **Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)

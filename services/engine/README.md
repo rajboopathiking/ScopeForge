@@ -13,7 +13,7 @@
 
 ## ⚡ What is ScopeForge?
 
-**ScopeForge** (`v0.1.28`) is a model-agnostic CLI/TUI agent harness and cybersecurity research workbench built to combine modern developer terminal UX with strict security boundaries:
+**ScopeForge** (`v0.1.29`) is a model-agnostic CLI/TUI agent harness and cybersecurity research workbench built to combine modern developer terminal UX with strict security boundaries:
 
 - **Fail-Closed Authorization Kernel (`ScopeGate` + `policy.py`)**: Empty scope means **denied**, never unrestricted. Mode enforcement (`plan` / `artifacts` = zero target egress; `live` = strict asset/IP match) prevents prompt text from mutating scope allowlists.
 - **DNS-Rebinding & SSRF Defense (`egress.py`)**: Canonicalizes URLs, resolves DNS once per hop into `Decision.resolved_ips`, rejects loopback/RFC1918/link-local/cloud-metadata IPs unless an explicit lab rule permits them, pins validated IPs on the TLS/TCP socket, re-checks redirect hops, and strips `Authorization`/`Cookie`/token headers cross-origin.
