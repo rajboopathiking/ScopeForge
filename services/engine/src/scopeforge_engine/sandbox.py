@@ -116,7 +116,7 @@ def detect_sandbox_backend() -> str:
         if bwrap:
             try:
                 probe = subprocess.run(
-                    [bwrap, "--ro-bind", "/", "/", "--", "/bin/true"],
+                    [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--", "/bin/true"],
                     capture_output=True,
                     timeout=3,
                 )
@@ -127,8 +127,17 @@ def detect_sandbox_backend() -> str:
                 pass
         unshare = shutil.which("unshare")
         if unshare:
-            _SANDBOX_BACKEND_CACHE = "unshare"
-            return _SANDBOX_BACKEND_CACHE
+            try:
+                probe = subprocess.run(
+                    [unshare, "--net", "/bin/true"],
+                    capture_output=True,
+                    timeout=3,
+                )
+                if probe.returncode == 0:
+                    _SANDBOX_BACKEND_CACHE = "unshare"
+                    return _SANDBOX_BACKEND_CACHE
+            except Exception:
+                pass
 
     _SANDBOX_BACKEND_CACHE = "rlimit-only"
     return _SANDBOX_BACKEND_CACHE
@@ -200,8 +209,17 @@ def wrap_command(
             "--dev", "/dev",
             "--proc", "/proc",
             "--bind", str(ws), str(ws),
-            "--tmpfs", "/tmp",
         ]
+        tmp_root = Path(tempfile.gettempdir()).resolve()
+        if tmp_root.exists():
+            cmd.extend(["--bind", str(tmp_root), str(tmp_root)])
+        elif Path("/tmp").exists():
+            cmd.extend(["--bind", "/tmp", "/tmp"])
+        home_dir = Path.home()
+        for sensitive_sub in (".ssh", ".aws", ".gnupg", ".kube", ".config/gcloud"):
+            sp = home_dir / sensitive_sub
+            if sp.is_dir():
+                cmd.extend(["--tmpfs", str(sp)])
         for p in extras:
             if p.exists():
                 cmd.extend(["--bind", str(p), str(p)])
