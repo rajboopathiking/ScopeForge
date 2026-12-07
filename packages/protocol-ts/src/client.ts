@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import {
@@ -10,6 +10,31 @@ import {
 } from "./generated.js";
 
 export type { RpcEvent, RpcResponse };
+
+let _cachedPythonCmd: string | null = null;
+
+/** Resolve a working Python 3 executable across POSIX (`python3`/`python`) and Windows (`python`/`py`). */
+export function resolvePythonCommand(): string {
+  if (_cachedPythonCmd) return _cachedPythonCmd;
+  const override = process.env.SCOPEFORGE_PYTHON || process.env.PYTHON;
+  const candidates = process.platform === "win32"
+    ? [override, "python", "py", "python3"]
+    : [override, "python3", "python"];
+  for (const cand of candidates) {
+    if (!cand) continue;
+    try {
+      const r = spawnSync(cand, ["--version"], { encoding: "utf8", timeout: 3000 });
+      if (r.status === 0 && /Python 3\./i.test(`${r.stdout ?? ""}${r.stderr ?? ""}`)) {
+        _cachedPythonCmd = cand;
+        return cand;
+      }
+    } catch {
+      /* try next candidate */
+    }
+  }
+  _cachedPythonCmd = process.platform === "win32" ? "python" : "python3";
+  return _cachedPythonCmd;
+}
 
 export interface EngineEvents {
   onEvent?: (e: RpcEvent) => void;
@@ -35,8 +60,11 @@ export class EngineClient {
   onEvent: ((e: RpcEvent) => void) | undefined;
   onLog: ((line: string) => void) | undefined;
 
+  private extraEnv: Record<string, string>;
+  private stderrTail = "";
+
   constructor(
-    private cmd: string = "python3",
+    private cmd: string = resolvePythonCommand(),
     private args: string[] = [],
     opts: EngineEvents = {},
   ) {
@@ -45,26 +73,39 @@ export class EngineClient {
     this.extraEnv = opts.env ?? {};
   }
 
-  private extraEnv: Record<string, string>;
+  private rejectAllPending(err: Error): void {
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pending.clear();
+  }
 
   start(): void {
+    this.stderrTail = "";
     const proc = spawn(this.cmd, this.args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...this.extraEnv },
+      env: { PYTHONUTF8: "1", ...process.env, ...this.extraEnv },
     });
     this.proc = proc;
     const rl = createInterface({ input: proc.stdout! });
     rl.on("line", (line) => this.ingest(line));
-    proc.stderr!.on("data", (d) => this.onLog?.(String(d)));
-    proc.on("exit", () => {
+    proc.stderr!.on("data", (d) => {
+      const text = String(d);
+      this.stderrTail = (this.stderrTail + text).slice(-2048);
+      this.onLog?.(text);
+    });
+    proc.on("error", (err) => {
+      if (this.proc !== proc) return;
+      this.rejectAllPending(new Error(`engine exited (${err.message})`));
+    });
+    proc.on("exit", (code, signal) => {
       // Only fail pending requests if the CURRENT engine died; a previous
       // generation exiting after restart() must not touch new requests.
       if (this.proc !== proc) return;
-      for (const [, p] of this.pending) {
-        clearTimeout(p.timer);
-        p.reject(new Error("engine exited"));
-      }
-      this.pending.clear();
+      const tail = this.stderrTail.trim();
+      const detail = tail ? `: ${tail}` : "";
+      this.rejectAllPending(new Error(`engine exited (code=${code ?? "null"}, signal=${signal ?? "null"})${detail}`));
     });
   }
 
