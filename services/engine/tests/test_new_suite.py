@@ -192,6 +192,7 @@ def test_a2a_bus_and_protocol():
 @pytest.mark.asyncio
 async def test_multiagent_orchestrator():
     orchestrator = MultiAgentSecOpsOrchestrator()
+    orchestrator.provider_mgr.set_active_provider("mock-secops")
     state = await orchestrator.run("Perform a security audit and port scan on authorized.example", mode="live")
     assert len(state["messages"]) >= 2
     assert len(state["a2a_log"]) >= 1
@@ -348,6 +349,7 @@ def test_claude_code_developer_tools(tmp_path):
 @pytest.mark.asyncio
 async def test_dev_agent_routing():
     orchestrator = MultiAgentSecOpsOrchestrator()
+    orchestrator.provider_mgr.set_active_provider("mock-secops")
     # Test dev agent routing
     state = await orchestrator.run("git diff and check modified files", mode="plan")
     assert state["active_agent"] == "dev"
@@ -611,6 +613,7 @@ async def test_model_picker_contentswitcher_and_ctrl_shortcuts():
 @pytest.mark.asyncio
 async def test_dynamic_recon_and_audit_node_extraction():
     orchestrator = MultiAgentSecOpsOrchestrator()
+    orchestrator.provider_mgr.set_active_provider("mock-secops")
 
     # Dynamic target & port extraction in ReconAgent
     recon_res = await orchestrator.run("run recon port scan on scanme.org with ports 22,80,443", mode="live")

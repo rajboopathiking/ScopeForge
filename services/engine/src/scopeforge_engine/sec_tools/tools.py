@@ -32,7 +32,7 @@ import httpx
 from langchain_core.tools import tool
 
 from ..egress import Egress
-from ..evidence import EvidenceVault
+from ..evidence import EvidenceVault, link_case
 from ..models.sanitize import find_secret_rule, sanitize_headers, sanitize_text
 from ..parsers import diff_headers, diff_json, diff_text
 from ..policy import (
@@ -47,7 +47,9 @@ from ..policy import (
     system_resolver,
 )
 from ..proof_gate import evaluate as proof_gate_evaluate
+from ..runs import ValidationError as RunValidationError
 from ..sandbox import clean_env, rlimit_preexec, wrap_command
+from ..store import resolve_home
 from ..tools import BUILTIN_MANIFESTS, ConstrainedToolWrapper
 from .code_tools import _validate_workspace_path
 from .runtime import get_security_context
@@ -1013,8 +1015,12 @@ def _parse_package_lock(path: Path) -> List[Tuple[str, str, str]]:
     return pkgs[:100]
 
 
+def _cve_cache_dir() -> Path:
+    return (resolve_home() / "cache") if os.environ.get("SCOPEFORGE_HOME") else CACHE_DIR
+
+
 def _load_cve_cache() -> Dict[str, Any]:
-    cache_file = CACHE_DIR / "cve_cache.json"
+    cache_file = _cve_cache_dir() / "cve_cache.json"
     if cache_file.exists():
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -1027,8 +1033,9 @@ def _load_cve_cache() -> Dict[str, Any]:
 
 def _save_cve_cache(cache: Dict[str, Any]) -> None:
     try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        (CACHE_DIR / "cve_cache.json").write_text(json.dumps(cache, indent=2), encoding="utf-8")
+        cdir = _cve_cache_dir()
+        cdir.mkdir(parents=True, exist_ok=True)
+        (cdir / "cve_cache.json").write_text(json.dumps(cache, indent=2), encoding="utf-8")
     except Exception:
         pass
 
@@ -1350,26 +1357,82 @@ def falsifiable_poc_runner(
     has_differential = bool(status_changed or hdr_diffs or body_diff)
 
     changed_vars = [k for k in ("method", "url", "headers", "body", "actor_ref") if base_spec.get(k) != var_spec.get(k)]
+    case_result = "lead" if has_differential else "tested_no_issue_observed"
+    observed_summary = (
+        f"Status delta {base_res.status}->{var_res.status}; "
+        f"header_diffs={len(hdr_diffs)}; body_diffs={len(body_diff)}"
+    )
+    changed_summary = ", ".join(changed_vars) or payload_type
+    baseline_summary = f"{base_spec['method']} {base_spec['url']} -> {base_res.status}"
+    effective_case_id = case_id or "C-TEMP"
+
+    if ctx is not None and ctx.run_store is not None and ctx.run_id:
+        ev_ids = [ev_base["evidence_id"], ev_var["evidence_id"]]
+        try:
+            if case_id and re.fullmatch(r"C-\d{4}", case_id):
+                ctx.run_store.get_case(ctx.run_id, case_id)
+                for eid in ev_ids:
+                    link_case(ctx.run_store, ctx.run_id, case_id, eid)
+                ctx.run_store.update_case(
+                    ctx.run_id,
+                    case_id,
+                    observed_behavior=observed_summary,
+                    result=case_result,
+                )
+                effective_case_id = case_id
+            else:
+                pt_low = f"{payload_type} {hypothesis}".lower()
+                check_id = (
+                    "T02.1"
+                    if any(k in pt_low for k in ("idor", "bola", "tenant", "actor", "auth"))
+                    else ("T05.1" if "ssrf" in pt_low else "T01.1")
+                )
+                created = ctx.run_store.create_case(
+                    ctx.run_id,
+                    {
+                        "check_id": check_id,
+                        "asset": base_spec["url"],
+                        "hypothesis": hypothesis or f"Verify {payload_type} on {target}",
+                        "expected_rule": expected_rule or "Server must enforce authorization/validation rule across single-variable variant.",
+                        "baseline": baseline_summary,
+                        "changed_variable": changed_summary,
+                        "observable_result": observed_summary,
+                        "stopping_point": "1 baseline + 1 variant request",
+                        "permission_ref": policy.policy_source or "operator:session",
+                        "actor_ref": base_spec["actor_ref"] or "unassigned",
+                        "object_ref": var_spec["url"],
+                    },
+                )
+                effective_case_id = created["case_id"]
+                for eid in ev_ids:
+                    link_case(ctx.run_store, ctx.run_id, effective_case_id, eid)
+                ctx.run_store.update_case(
+                    ctx.run_id,
+                    effective_case_id,
+                    observed_behavior=observed_summary,
+                    result=case_result,
+                )
+        except (RunValidationError, Exception):
+            pass
+
     case_doc = {
-        "case_id": case_id or "C-TEMP",
+        "case_id": effective_case_id,
         "asset": base_spec["url"],
         "permission_ref": policy.policy_source,
         "expected_rule": expected_rule or "Server must enforce authorization/validation rule across single-variable variant.",
         "actor_ref": base_spec["actor_ref"] or "unassigned",
         "object_ref": var_spec["url"],
-        "baseline": f"{base_spec['method']} {base_spec['url']} -> {base_res.status}",
-        "changed_variable": ", ".join(changed_vars) or payload_type,
+        "baseline": baseline_summary,
+        "changed_variable": changed_summary,
         "stopping_point": "1 baseline + 1 variant request",
         "evidence_refs": [ev_base["evidence_id"], ev_var["evidence_id"]],
-        "observed_behavior": (
-            f"Status delta {base_res.status}->{var_res.status}; "
-            f"header_diffs={len(hdr_diffs)}; body_diffs={len(body_diff)}"
-        ),
-        "result": "lead" if has_differential else "tested_no_issue_observed",
+        "observed_behavior": observed_summary,
+        "result": case_result,
     }
     proof = proof_gate_evaluate(case_doc, [ev_base, ev_var])
 
     return json.dumps({
+        "case_id": effective_case_id if effective_case_id != "C-TEMP" else None,
         "hypothesis": hypothesis,
         "target": target,
         "payload_type": payload_type,

@@ -24,6 +24,7 @@ try:
         fsync_tree,
         read_json,
         read_jsonl,
+        resolve_home,
         utcnow,
     )
 except ImportError:  # direct script execution; script dir is on sys.path
@@ -36,6 +37,7 @@ except ImportError:  # direct script execution; script dir is on sys.path
         fsync_tree,
         read_json,
         read_jsonl,
+        resolve_home,
         utcnow,
     )
 
@@ -65,8 +67,8 @@ def validate_case(data: dict) -> list[str]:
 
 
 class RunStore:
-    def __init__(self, home: str | Path) -> None:
-        self.home = Path(home)
+    def __init__(self, home: str | Path | None = None) -> None:
+        self.home = resolve_home(home)
         (self.home / "runs").mkdir(parents=True, exist_ok=True)
 
     # -- paths --

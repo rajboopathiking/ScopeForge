@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..store import resolve_home
+
 
 @dataclass
 class Document:
@@ -78,7 +80,7 @@ class LlamaSecRAG:
     """Persisted BM25 / FTS5 cybersecurity RAG store with LlamaIndex Document model compatibility."""
 
     def __init__(self, storage_dir: Optional[Path] = None):
-        self.storage_dir = storage_dir or Path(".scopeforge/rag_store")
+        self.storage_dir = storage_dir or (resolve_home() / "rag_store")
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.storage_dir / "rag.db"
         self.documents: List[Document] = []

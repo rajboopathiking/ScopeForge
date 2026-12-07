@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from ..store import resolve_home
 from .protocol import A2AMessage, A2AIntent
 
 
@@ -12,7 +13,7 @@ class A2ABus:
     """Central bus for inter-agent communication, telemetry, and collaboration."""
 
     def __init__(self, log_path: Optional[Path] = None):
-        self.log_path = log_path or Path(".scopeforge/a2a_log.jsonl")
+        self.log_path = log_path or (resolve_home() / "a2a_log.jsonl")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.messages: List[A2AMessage] = []
         self.subscribers: List[Callable[[A2AMessage], None]] = []

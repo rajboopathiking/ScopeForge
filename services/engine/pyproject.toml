@@ -1,6 +1,6 @@
 [project]
 name = "scopeforge"
-version = "0.1.29"
+version = "0.1.30"
 description = "ScopeForge — Fail-Closed Cybersecurity Agent Harness & Autonomous Coding CLI/TUI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -47,7 +47,6 @@ dependencies = [
     "langchain-openai>=0.3.0",
     "langchain-anthropic>=0.3.0",
     "langgraph>=1.0.0",
-    "llama-index-core>=0.14.0",
     "pyyaml>=6.0",
     "orjson>=3.9.0",
     "uvloop>=0.19.0; sys_platform != 'win32'",
@@ -66,7 +65,6 @@ Issues = "https://github.com/rajboopathiking/ScopeForge/issues"
 
 [project.scripts]
 scopeforge = "scopeforge_engine.cli:main"
-sourceforge = "scopeforge_engine.cli:main"
 sf = "scopeforge_engine.cli:main"
 agi = "scopeforge_engine.cli:main"
 scopeforge-tui = "scopeforge_engine.tui.app:main"

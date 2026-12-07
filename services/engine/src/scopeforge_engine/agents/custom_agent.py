@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional
 import yaml
 from pydantic import BaseModel, Field
 
+from ..store import resolve_home
+
 
 class CustomAgentConfig(BaseModel):
     """Specification for user-defined specialized security agents."""
@@ -49,7 +51,7 @@ class CustomAgentLoader:
     """Manages persistence and loading of custom user-defined agents."""
 
     def __init__(self, agents_dir: Optional[Path] = None):
-        self.agents_dir = agents_dir or Path(".scopeforge/agents")
+        self.agents_dir = agents_dir or (resolve_home() / "agents")
         self.agents_dir.mkdir(parents=True, exist_ok=True)
         self.agents: Dict[str, CustomAgentConfig] = {}
         self._initialize()

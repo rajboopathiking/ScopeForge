@@ -13,6 +13,8 @@ class ToolApprovalRequest(BaseModel):
     tool_args: Dict[str, Any]
     reason: str
     severity: str = "HIGH"
+    diff_preview: str = ""
+    suggested_rule: str = ""
     approved: Optional[bool] = None
 
 

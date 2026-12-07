@@ -46,14 +46,14 @@ try:
     from .exporter import ExportError, create_export
     from .reports import render_closeout, render_finding_report
     from .runs import RunStore, ValidationError
-    from .store import CorruptStore, StoreError
+    from .store import CorruptStore, StoreError, resolve_home
 except ImportError:  # allow `python server.py` direct execution
     from db import rebuild as db_rebuild  # type: ignore[no-redef]
     from evidence import EvidenceVault, link_case  # type: ignore[no-redef]
     from exporter import ExportError, create_export  # type: ignore[no-redef]
     from reports import render_closeout, render_finding_report  # type: ignore[no-redef]
     from runs import RunStore, ValidationError  # type: ignore[no-redef]
-    from store import CorruptStore, StoreError  # type: ignore[no-redef]
+    from store import CorruptStore, StoreError, resolve_home  # type: ignore[no-redef]
 
 try:
     from .policy import (
@@ -196,8 +196,7 @@ class Engine:
         self.cancelled_tools: set[str] = set()
         self.streams: dict[str, threading.Event] = {}
         self.closing = False
-        base = store_root or os.environ.get("SCOPEFORGE_HOME") or Path.cwd() / ".scopeforge"
-        self.store_root = Path(base)
+        self.store_root = resolve_home(store_root)
         self.store = RunStore(self.store_root)  # durable record layer (Phase 4)
         self.budgets: dict[str, BudgetTracker] = {}  # enforced below the agent
         self.approvals: dict[str, ApprovalLedger] = {}

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..models.sanitize import sanitize_json, sanitize_text
+from ..store import resolve_home
 from .base import BaseMiddleware
 
 
@@ -16,7 +17,7 @@ class AuditLoggingMiddleware(BaseMiddleware):
 
     def __init__(self, log_path: Optional[Path] = None):
         super().__init__(name="AuditLogger", priority=20)
-        self.log_path = log_path or Path(".scopeforge/audit.jsonl")
+        self.log_path = log_path or (resolve_home() / "audit.jsonl")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._prev_hash = self._load_tail_hash()
 

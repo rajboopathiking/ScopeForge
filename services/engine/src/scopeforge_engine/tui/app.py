@@ -12,13 +12,17 @@ from textual.widgets import RichLog
 
 from ..a2a.bus import A2ABus
 from ..a2a.protocol import A2AIntent, A2AMessage
-from ..agents.graph import MultiAgentSecOpsOrchestrator
+from ..agents.graph import MultiAgentSecOpsOrchestrator, compact_chat_history
 from ..config.loader import ScopeGateConfig
 from ..llm_providers.manager import ProviderManager
 from ..mcp_bridge import MCPBridge
+from ..middleware.approval import execute_permissions_command
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
 from ..rag.engine import LlamaSecRAG
+from ..runs import ValidationError
+from ..session import HarnessSession, execute_workflow_command
 from ..skills.manager import SkillManager
+from ..store import resolve_home
 from ..wiki.store import SecWiki
 from .clipboard import copy_to_system_clipboard, paste_from_system_clipboard
 from .screens.approval_screen import ApprovalModal
@@ -62,19 +66,32 @@ class ScopeForgeTUIApp(App):
     ]
 
     def __init__(self, **kwargs):
+        run_id = kwargs.pop("run_id", None)
+        resume = kwargs.pop("resume", None)
+        store_root = kwargs.pop("store_root", None)
+        permission_mode = kwargs.pop("permission_mode", "default")
         super().__init__(**kwargs)
+        self.store_root = resolve_home(store_root)
+        self.session = HarnessSession(store_root=self.store_root, run_id=run_id)
+        self.run_id: Optional[str] = run_id
+
         # Initialize Subsystems
         self.provider_mgr = ProviderManager()
-        self.wiki = SecWiki()
-        self.rag = LlamaSecRAG()
-        self.mcp = MCPBridge()
-        self.a2a_bus = A2ABus()
-        self.skill_mgr = SkillManager()
+        self.wiki = SecWiki(wiki_dir=self.store_root / "wiki")
+        self.rag = LlamaSecRAG(storage_dir=self.store_root / "rag_store")
+        self.mcp = MCPBridge(home=self.store_root)
+        self.a2a_bus = A2ABus(log_path=self.store_root / "a2a_log.jsonl")
+        self.skill_mgr = SkillManager(skills_dir=self.store_root / "skills")
 
         gate_cfg = ScopeGateConfig.load()
         self.sec_mode = "plan"
         self.current_scope = list(gate_cfg.scopes) if gate_cfg.scopes else []
-        self.pipeline = create_default_pipeline(mode=self.sec_mode, authorized_scopes=self.current_scope)
+        self.pipeline = create_default_pipeline(
+            mode=self.sec_mode,
+            authorized_scopes=self.current_scope,
+            store_root=self.store_root,
+            permission_mode=permission_mode,
+        )
         approval_gate = self.pipeline.get_middleware("ApprovalGate")
         if approval_gate and hasattr(approval_gate, "approval_callback"):
             approval_gate.approval_callback = self._tui_approval_callback
@@ -87,17 +104,38 @@ class ScopeForgeTUIApp(App):
             a2a_bus=self.a2a_bus,
             skill_manager=self.skill_mgr,
             mcp_bridge=self.mcp,
+            store_root=self.store_root,
+            session=self.session,
         )
 
         self.chat_history: List[Any] = []
         self.session_findings: List[Dict[str, Any]] = []
         self.total_tokens: int = 0
         self.estimated_cost: float = 0.0
+        self._resumed_pairs: List[tuple[str, str]] = []
         # One-shot routing override from `/agent <name>` (Open Code style).
         # Previously `/agent` only changed the header badge and never reached
         # the orchestrator, so directing did nothing.
         self.pending_agent: Optional[str] = None
         self.max_iterations: int = 25
+
+        resume_target = resume if resume else run_id
+        if resume_target:
+            try:
+                rid = self.session.select_resume_target(resume_target)
+                eff_mode, scopes = self.session.hydrate_pipeline_from_run(rid, self.pipeline)
+                restored = self.session.restore_session_state(rid)
+                self.run_id = rid
+                self.sec_mode = eff_mode
+                self.current_scope = list(scopes)
+                self.chat_history = self.session.restore_langchain_messages(rid)
+                self.session_findings = list(restored["findings"])
+                self.total_tokens = int(restored["total_tokens"])
+                self.estimated_cost = float(restored["estimated_cost"])
+                self._resumed_pairs = list(restored["history_pairs"])
+            except ValidationError:
+                self.run_id = None
+                self.session.run_id = None
 
 
     @property
@@ -138,6 +176,25 @@ class ScopeForgeTUIApp(App):
         # Wire up A2A live notifications to sidebar & chat
         self.a2a_bus.subscribe(self._on_a2a_event)
         self._sync_header()
+        if self._resumed_pairs or self.run_id:
+            try:
+                chat = self.query_one(ChatStream)
+                if self.run_id:
+                    chat.add_agent_message(
+                        "Supervisor",
+                        f"✓ Resumed RunStore session `{self.run_id}` (`{self.sec_mode.upper()}` · {len(self._resumed_pairs) // 2} turn(s)).",
+                        record_as_last_response=False,
+                    )
+                for role, content in self._resumed_pairs[-10:]:
+                    if role == "human":
+                        chat.add_user_message(content)
+                    else:
+                        chat.add_agent_message("Supervisor", content)
+                sidebar = self.query_one(SidebarWidget)
+                for f in self.session_findings:
+                    sidebar.add_finding(f)
+            except Exception:
+                pass
         try:
             self.query_one("#prompt-input").focus()
         except Exception:
@@ -410,6 +467,8 @@ class ScopeForgeTUIApp(App):
             if len(parts) > 1 and parts[1].lower() in ("plan", "artifacts", "live"):
                 self.sec_mode = parts[1].lower()
                 self.pipeline.set_mode(self.sec_mode)
+                if self.run_id:
+                    self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
                 chat.add_agent_message("Supervisor", f"✓ Switched execution mode to **{self.sec_mode.upper()}**.")
                 self._sync_header()
             else:
@@ -892,26 +951,77 @@ class ScopeForgeTUIApp(App):
                     self.orchestrator.add_authorized_scope(target)
                     if target not in self.current_scope:
                         self.current_scope.append(target)
+                    if self.run_id:
+                        self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
                     chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Added `{target}` to authorized scope targets.")
                     self._sync_header()
                 except ValueError as exc:
                     chat.add_agent_message("Supervisor", f"✗ **ScopeGate:** {exc}")
+            elif len(parts) > 2 and parts[1].lower() == "remove":
+                target = parts[2]
+                gate = self.pipeline.get_scope_gate()
+                if gate:
+                    gate.remove_scope(target)
+                self.current_scope = [s for s in self.current_scope if s != target]
+                if self.run_id:
+                    self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Removed `{target}` from authorized scope targets.")
+                self._sync_header()
             else:
                 scope_list = "\n".join(f"- `{s}`" for s in self.current_scope) or "- *(empty — unknown is denied until configured)*"
                 chat.add_agent_message("Supervisor", f"🛡 **Authorized Target Scopes:**\n{scope_list}")
 
-        elif action == "/findings":
-            if self.session_findings:
-                rows = [
-                    f"- `{f.get('id', 'FIND')}` [{str(f.get('severity', 'INFO')).upper()}] {f.get('title', 'Finding')} (CVSS {f.get('cvss_score', f.get('cvss', 'N/A'))})"
-                    for f in self.session_findings
-                ]
-                chat.add_agent_message("Supervisor", "📋 **Discovered Findings:**\n" + "\n".join(rows))
-            else:
-                chat.add_agent_message("Supervisor", "📋 **Discovered Findings:**\n- *No validated findings recorded yet in this session.*")
+        elif action in ("/run", "/resume", "/case", "/evidence", "/policy", "/coverage", "/findings", "/bundle"):
+            wf = execute_workflow_command(
+                self.session,
+                self.pipeline,
+                cmd,
+                current_mode=self.sec_mode,
+                current_scope=self.current_scope,
+                session_findings=self.session_findings,
+            )
+            if wf.get("handled"):
+                if wf.get("run_id"):
+                    self.run_id = wf["run_id"]
+                if wf.get("mode"):
+                    self.sec_mode = wf["mode"]
+                if wf.get("scope") is not None:
+                    self.current_scope = list(wf["scope"])
+                if wf.get("restored"):
+                    restored = wf["restored"]
+                    self.chat_history = self.session.restore_langchain_messages(self.run_id)
+                    self.session_findings = list(restored["findings"])
+                    self.total_tokens = int(restored["total_tokens"])
+                    self.estimated_cost = float(restored["estimated_cost"])
+                    try:
+                        sidebar = self.query_one(SidebarWidget)
+                        for f in self.session_findings:
+                            sidebar.add_finding(f)
+                    except Exception:
+                        pass
+                self._sync_header()
+                chat.add_agent_message("Supervisor", wf.get("markdown", ""))
 
         elif action == "/report":
-            self.run_agent_task("Compile full SecOps assessment report with executive summary and CVSS scores.")
+            wf = execute_workflow_command(
+                self.session,
+                self.pipeline,
+                cmd,
+                current_mode=self.sec_mode,
+                current_scope=self.current_scope,
+                session_findings=self.session_findings,
+            )
+            if wf.get("handled"):
+                if wf.get("run_id"):
+                    self.run_id = wf["run_id"]
+                self._sync_header()
+                chat.add_agent_message("Supervisor", wf.get("markdown", ""))
+            else:
+                self.run_agent_task("Compile full SecOps assessment report with executive summary and CVSS scores.")
+
+        elif action == "/permissions":
+            gate = self.pipeline.get_middleware("ApprovalGate")
+            chat.add_agent_message("Supervisor", execute_permissions_command(gate, parts[1:]))
 
         elif action == "/init":
             target_path = Path("SCOPEFORGE.md")
@@ -989,12 +1099,15 @@ class ScopeForgeTUIApp(App):
             if old_count <= 2:
                 chat.add_agent_message("Supervisor", "ℹ️ Conversation history is already minimal.")
             else:
-                last_turn = self.chat_history[-2:] if len(self.chat_history) >= 2 else self.chat_history
-                self.chat_history = [
-                    HumanMessage(content="[Context Summary: Previous mission turns compacted to preserve token budget.]"),
-                    AIMessage(content="Understood. Previous context compacted. Ready for next instruction."),
-                ] + last_turn
-                chat.add_agent_message("Supervisor", f"✓ **Context Compacted:** Reduced {old_count} messages to compact working memory.")
+                focus = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
+                self.chat_history, _ = compact_chat_history(
+                    self.chat_history,
+                    session=self.session,
+                    run_id=self.run_id,
+                    focus=focus,
+                )
+                suffix = " and persisted to RunStore" if self.run_id else ""
+                chat.add_agent_message("Supervisor", f"✓ **Context Compacted:** Reduced {old_count} messages to {len(self.chat_history)}{suffix}.")
 
         elif action == "/doctor":
             import platform
@@ -1132,7 +1245,12 @@ class ScopeForgeTUIApp(App):
                     forced_agent=forced,
                     on_token=_on_token,
                     max_iterations=max_iterations or self.max_iterations,
+                    run_id=self.run_id,
                 )
+
+                if isinstance(state, dict) and state.get("run_id"):
+                    self.run_id = state["run_id"]
+                    self.session.run_id = self.run_id
 
                 if stream_started:
                     chat.finish_agent_stream()
@@ -1202,8 +1320,15 @@ class ScopeForgeTUIApp(App):
         decision_box = [False]
 
         def _prompt_modal() -> None:
-            def _on_dismiss(approved: Optional[bool]) -> None:
-                decision_box[0] = bool(approved)
+            def _on_dismiss(result: Any) -> None:
+                if result == "rule":
+                    suggested = getattr(req, "suggested_rule", "") or ""
+                    gate = self.pipeline.get_middleware("ApprovalGate")
+                    if gate and suggested and hasattr(gate, "add_rule"):
+                        gate.add_rule("allow", suggested)
+                    decision_box[0] = True
+                else:
+                    decision_box[0] = bool(result)
                 done.set()
 
             self.push_screen(ApprovalModal(req), _on_dismiss)
@@ -1235,6 +1360,8 @@ class ScopeForgeTUIApp(App):
         idx = modes.index(self.sec_mode)
         self.sec_mode = modes[(idx + 1) % len(modes)]
         self.pipeline.set_mode(self.sec_mode)
+        if self.run_id:
+            self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
         self._sync_header()
         chat = self.query_one(ChatStream)
         chat.add_agent_message("Supervisor", f"🛡 **Execution Mode:** Switched to **{self.sec_mode.upper()}**.")

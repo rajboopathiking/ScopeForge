@@ -16,6 +16,16 @@ def utcnow() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def resolve_home(explicit: str | Path | None = None) -> Path:
+    """Resolve authoritative `.scopeforge` home directory across CLI, TUI, and engine."""
+    if explicit is not None:
+        return Path(explicit)
+    env_home = os.environ.get("SCOPEFORGE_HOME")
+    if env_home:
+        return Path(env_home)
+    return Path.cwd() / ".scopeforge"
+
+
 class StoreError(Exception):
     pass
 

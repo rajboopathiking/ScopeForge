@@ -1,6 +1,6 @@
 # ScopeForge vs. Generic Coding Agents for Cybersecurity Tasks
 
-An honest engineering comparison between **ScopeForge** (`v0.1.29`), generic coding agents (**Claude Code**, Aider, OpenHands), and generic multi-agent frameworks.
+An honest engineering comparison between **ScopeForge** (`v0.1.30`), generic coding agents (**Claude Code**, Aider, OpenHands), and generic multi-agent frameworks.
 
 ---
 
@@ -18,7 +18,7 @@ Generic AI coding agents are designed primarily for software development: editin
 
 ## 2. Capability Matrix
 
-| Capability | ScopeForge (`v0.1.29`) | Generic Coding Agents (Claude Code, Aider) | Generic Multi-Agent Frameworks |
+| Capability | ScopeForge (`v0.1.30`) | Generic Coding Agents (Claude Code, Aider) | Generic Multi-Agent Frameworks |
 |---|---|---|---|
 | **Rules of Engagement (`plan`/`artifacts`/`live`)** | Fail-closed empty scope; prompts cannot mutate scope; non-live modes enforce zero target egress | Generic command/path allowlists only | None built in |
 | **SSRF & DNS-Rebinding Protection** | Blocks RFC1918/loopback/link-local/`169.254.169.254`; pins resolved IPs in `Egress`; hop-by-hop redirect checks + cross-origin auth stripping | Shell-level network calls unpinned | Ad hoc |

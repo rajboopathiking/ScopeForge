@@ -9,13 +9,14 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import Field, create_model
 
 from .mcp import MCPClient, MCPRegistry, MCPServer, MCPTool
+from .store import resolve_home
 
 
 class MCPBridge:
     """Manages MCP integration, tool discovery, and conversion to LangChain tools."""
 
     def __init__(self, home: Optional[Path] = None):
-        self.home = home or Path(".scopeforge")
+        self.home = resolve_home(home)
         self.registry = MCPRegistry(self.home)
         self.client = MCPClient(self.registry)
         self._tools_cache: Dict[str, Tuple[float, List[MCPTool]]] = {}

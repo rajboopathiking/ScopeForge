@@ -30,6 +30,7 @@ from rich.box import ROUNDED, HEAVY_EDGE, SIMPLE_HEAVY, MINIMAL
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.syntax import Syntax
@@ -39,16 +40,20 @@ from rich.text import Text
 from . import __version__
 from .a2a.bus import A2ABus
 from .a2a.protocol import A2AIntent
-from .agents.graph import MultiAgentSecOpsOrchestrator, _clean_tool_call_text
+from .agents.graph import MultiAgentSecOpsOrchestrator, _clean_tool_call_text, compact_chat_history
 from .config.loader import ScopeGateConfig
 from .llm_providers.manager import ProviderManager
 from .llm_providers.models import ProviderType
 from .mcp_bridge import MCPBridge
+from .middleware.approval import execute_permissions_command
 from .middleware.base import ToolApprovalRequest
 from .middleware.pipeline import MiddlewarePipeline, create_default_pipeline
 from .rag.engine import LlamaSecRAG
+from .runs import ValidationError
 from .sandbox import sandbox_status
+from .session import HarnessSession, execute_workflow_command
 from .skills.manager import SkillManager
+from .store import resolve_home
 from .wiki.store import SecWiki
 
 
@@ -276,11 +281,21 @@ class ScopeForgeSlashCompleter(Completer):
         ("/model add", "Register a custom LLM model (interactive wizard or inline)"),
         ("/config", "View or update provider settings (key, model, base URL)"),
         ("/scope", "Inspect or add authorized target domains/IPs"),
+        ("/permissions", "Manage permission modes and scoped allow/deny rules"),
         ("/agent", "Direct next prompt to a specific agent (recon, audit, exploit, dev)"),
         ("/diff", "View git diff of uncommitted workspace modifications"),
         ("/commit", "Commit staged/working workspace changes"),
         ("/review", "Autonomous security code review of git modifications"),
         ("/init", "Initialize SCOPEFORGE.md project memory in repository root"),
+        ("/run", "Manage RunStore sessions (list, status, new, use, close, export)"),
+        ("/resume", "Resume latest or specific RunStore session with history"),
+        ("/case", "Manage T01-T12 verification cases & ProofGate evaluation"),
+        ("/evidence", "Inspect/redact/verify SHA-256 EvidenceVault artifacts"),
+        ("/policy", "Import or inspect structured Rules of Engagement policy"),
+        ("/coverage", "Show T01-T12 methodology coverage for active run"),
+        ("/findings", "Show validated findings and leads for active run"),
+        ("/report", "Build closeout summary or ProofGate-validated finding report"),
+        ("/bundle", "Export redacted RunStore archive (.tar.gz)"),
         ("/doctor", "Run system diagnostics, environment, and connectivity checks"),
         ("/compact", "Compact conversation context to preserve token budget"),
         ("/cost", "Display session token usage and estimated cost"),
@@ -315,6 +330,11 @@ class ScopeForgeCLI:
         model: Optional[str] = None,
         auto_approve: bool = False,
         max_iterations: int = 25,
+        run_id: Optional[str] = None,
+        resume: Optional[str | bool] = None,
+        store_root: Optional[Path] = None,
+        mode_explicit: bool = False,
+        permission_mode: str = "default",
     ):
         self.console = Console(highlight=True)
         self.sec_mode = mode
@@ -323,19 +343,23 @@ class ScopeForgeCLI:
         self.total_tokens = 0
         self.estimated_cost = 0.0
         self.chat_history: List[BaseMessage] = []
+        self.session_findings: List[Dict[str, Any]] = []
         self.pending_agent: Optional[str] = None
         self._current_task: Optional[asyncio.Task] = None
+        self.store_root = resolve_home(store_root)
+        self.session_mgr = HarnessSession(store_root=self.store_root, run_id=run_id)
+        self.run_id: Optional[str] = run_id
 
         # 1. Initialize Subsystems
         self.provider_mgr = ProviderManager()
         if model:
             self._select_model_by_name(model)
 
-        self.wiki = SecWiki()
-        self.rag = LlamaSecRAG()
-        self.mcp = MCPBridge()
-        self.a2a_bus = A2ABus()
-        self.skill_mgr = SkillManager()
+        self.wiki = SecWiki(wiki_dir=self.store_root / "wiki")
+        self.rag = LlamaSecRAG(storage_dir=self.store_root / "rag_store")
+        self.mcp = MCPBridge(home=self.store_root)
+        self.a2a_bus = A2ABus(log_path=self.store_root / "a2a_log.jsonl")
+        self.skill_mgr = SkillManager(skills_dir=self.store_root / "skills")
 
         # 2. ScopeGate & Pipeline Configuration
         gate_cfg = ScopeGateConfig.load()
@@ -349,6 +373,8 @@ class ScopeForgeCLI:
         self.pipeline = create_default_pipeline(
             mode=self.sec_mode,
             authorized_scopes=self.current_scope,
+            store_root=self.store_root,
+            permission_mode=permission_mode,
         )
 
         # Wire up interactive ApprovalGate callback
@@ -366,17 +392,65 @@ class ScopeForgeCLI:
             a2a_bus=self.a2a_bus,
             skill_manager=self.skill_mgr,
             mcp_bridge=self.mcp,
+            store_root=self.store_root,
+            session=self.session_mgr,
         )
 
-        # 4. History persistence
-        hist_dir = Path.home() / ".scopeforge"
-        hist_dir.mkdir(parents=True, exist_ok=True)
+        # Optional --resume or --run hydration from durable RunStore
+        resume_target = resume if resume else run_id
+        if resume_target:
+            try:
+                self._apply_resume(
+                    resume_target,
+                    cli_mode=(mode if mode_explicit else None),
+                    cli_scope=scope,
+                )
+            except ValidationError as exc:
+                self.console.print(f"[yellow]⚠️ Resume notice: {exc} — starting a fresh session.[/yellow]")
+                self.run_id = None
+                self.session_mgr.run_id = None
+
+        # 4. History persistence (sandbox-safe fallback when ~/.scopeforge is unavailable)
+        if os.environ.get("SCOPEFORGE_HOME") or store_root is not None:
+            hist_dir = self.store_root
+        else:
+            hist_dir = Path.home() / ".scopeforge"
+        try:
+            hist_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            hist_dir = self.store_root
+            hist_dir.mkdir(parents=True, exist_ok=True)
         self.history_file = str(hist_dir / "history")
         self.session: PromptSession = PromptSession(
             history=FileHistory(self.history_file),
             auto_suggest=AutoSuggestFromHistory(),
             completer=ScopeForgeSlashCompleter(),
         )
+
+    def _apply_resume(
+        self,
+        target: str | bool,
+        *,
+        cli_mode: Optional[str] = None,
+        cli_scope: Optional[List[str]] = None,
+    ) -> str:
+        """Bind CLI to an existing RunStore run and hydrate history, mode, scope, and findings."""
+        rid = self.session_mgr.select_resume_target(target)
+        eff_mode, scopes = self.session_mgr.hydrate_pipeline_from_run(
+            rid,
+            self.pipeline,
+            cli_mode=cli_mode,
+            cli_scope=cli_scope,
+        )
+        restored = self.session_mgr.restore_session_state(rid)
+        self.run_id = rid
+        self.sec_mode = eff_mode
+        self.current_scope = list(scopes)
+        self.chat_history = self.session_mgr.restore_langchain_messages(rid)
+        self.session_findings = list(restored["findings"])
+        self.total_tokens = int(restored["total_tokens"])
+        self.estimated_cost = float(restored["estimated_cost"])
+        return rid
 
     def _select_model_by_name(self, model_query: str) -> bool:
         """Find and activate a model matching query or 1-based index."""
@@ -413,10 +487,17 @@ class ScopeForgeCLI:
         req_body = (
             f"[bold]Tool:[/]     [bold cyan]{req.tool_name}[/]\n"
             f"[bold]Agent:[/]    [bold magenta]{req.agent_name}[/]\n"
-            f"[bold]Target:[/]   [yellow]{json.dumps(req.tool_args, indent=2)}[/]\n"
+            f"[bold]Target:[/]   [yellow]{rich_escape(json.dumps(req.tool_args, indent=2))}[/]\n"
             f"[bold]Severity:[/] [bold red]{req.severity}[/]\n"
-            f"[bold]Reason:[/]   [dim]{req.reason}[/]"
+            f"[bold]Reason:[/]   [dim]{rich_escape(req.reason)}[/]"
         )
+        diff_preview = getattr(req, "diff_preview", "") or ""
+        if diff_preview:
+            req_body += f"\n[bold]Diff:[/]\n{rich_escape(diff_preview)}"
+        suggested_rule = getattr(req, "suggested_rule", "") or ""
+        if suggested_rule:
+            req_body += f"\n[bold]Rule:[/]     [cyan]{rich_escape(suggested_rule)}[/]"
+
         self.console.print(
             Panel(
                 req_body,
@@ -426,14 +507,25 @@ class ScopeForgeCLI:
             )
         )
 
+        prompt_label = (
+            "Authorize this security action? [y=Yes, n=No, s=Save Rule, a=Always for session] > "
+            if suggested_rule
+            else "Authorize this security action? [y=Yes, n=No, a=Always for session] > "
+        )
         try:
-            choice = input("Authorize this security action? [y=Yes, n=No, a=Always for session] > ").strip().lower()
+            choice = input(prompt_label).strip().lower()
             if choice in ("a", "always"):
                 self.auto_approve = True
                 approval_gate = self.pipeline.get_middleware("ApprovalGate")
                 if approval_gate:
                     approval_gate.auto_approve = True
                 self.console.print("[dim green]✓ Auto-approval enabled for the remainder of this session.[/dim green]")
+                return True
+            if choice in ("s", "save", "rule") and suggested_rule:
+                approval_gate = self.pipeline.get_middleware("ApprovalGate")
+                if approval_gate and hasattr(approval_gate, "add_rule"):
+                    approval_gate.add_rule("allow", suggested_rule)
+                    self.console.print(f"[dim green]✓ Saved allow rule: {rich_escape(suggested_rule)}[/dim green]")
                 return True
             return choice in ("y", "yes")
         except (KeyboardInterrupt, EOFError):
@@ -472,6 +564,11 @@ class ScopeForgeCLI:
 
         skills_count = len(self.skill_mgr.list_skills())
         mcp_count = len(self.mcp.list_servers())
+        run_display = (
+            f"[bold cyan]{self.run_id}[/] [dim]({len(self.chat_history)} restored msgs)[/]"
+            if self.run_id
+            else "[dim](new RunStore run on first turn · use --resume to restore)[/]"
+        )
 
         banner_content = (
             f"[bold bright_cyan]⚡ ScopeForge[/bold bright_cyan] [bold white]v{__version__}[/] "
@@ -479,6 +576,7 @@ class ScopeForgeCLI:
             f"[bold]Model:[/]    [bold white]{active_cfg.name}[/] [dim]({_display_model_id(active_cfg)})[/dim]\n"
             f"[bold]Mode:[/]     [bold {mode_color}][{self.sec_mode.upper()}][/] [dim](ScopeGate RoE sandbox)[/dim]\n"
             f"[bold]Scope:[/]    {scope_display}\n"
+            f"[bold]Run:[/]      {run_display}\n"
             f"[bold]Dir:[/]      [dim]{cwd_str}[/]\n"
             f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_count} MCP servers · SQLite FTS5 RAG online[/dim]\n\n"
             f"[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to cycle · [bold white]/model[/] to switch LLM[/dim]"
@@ -707,7 +805,12 @@ class ScopeForgeCLI:
                 forced_agent=forced,
                 on_token=_on_token,
                 max_iterations=self.max_iterations,
+                run_id=self.run_id,
             )
+
+            if isinstance(state, dict) and state.get("run_id"):
+                self.run_id = state["run_id"]
+                self.session_mgr.run_id = self.run_id
 
             if live_markdown is not None:
                 try:
@@ -732,6 +835,7 @@ class ScopeForgeCLI:
             # Render Findings cards if discovered
             findings = state.get("findings", [])
             if findings:
+                self.session_findings.extend(findings)
                 self.console.print()
                 for f in findings:
                     sev = str(f.get("severity", "MEDIUM")).upper()
@@ -786,12 +890,13 @@ class ScopeForgeCLI:
             }.get(self.sec_mode.lower(), "green")
 
             self.console.print()
+            run_tag = f"  [dim]·[/]  [dim cyan]{self.run_id}[/]" if self.run_id else ""
             self.console.print(
                 f"  [dim cyan]⚡[/] [bold white]{self.total_tokens:,}[/] [dim]tokens[/]  "
                 f"[dim]·[/]  [bold green]${self.estimated_cost:.4f}[/]  "
                 f"[dim]·[/]  [bold yellow]{elapsed:.2f}s[/]  "
                 f"[dim]·[/]  [bold magenta]🤖 {active_agent.capitalize()}Agent[/]  "
-                f"[dim]·[/]  [bold {mode_color}][{self.sec_mode.upper()}][/]"
+                f"[dim]·[/]  [bold {mode_color}][{self.sec_mode.upper()}][/]{run_tag}"
             )
             self.console.print()
 
@@ -827,13 +932,15 @@ class ScopeForgeCLI:
         elif cmd == "/mode":
             if not args:
                 self.console.print(f"[bold]Current ScopeGate Mode:[/] [bold cyan]{self.sec_mode.upper()}[/]")
-                self.console.print("[dim]Options: plan, audit, redteam, blueteam, live[/dim]")
+                self.console.print("[dim]Options: plan, artifacts, audit, redteam, blueteam, live[/dim]")
             else:
                 target_mode = args[0].lower()
-                valid_modes = ["plan", "audit", "redteam", "blueteam", "live"]
+                valid_modes = ["plan", "artifacts", "audit", "redteam", "blueteam", "live"]
                 if target_mode in valid_modes:
                     self.sec_mode = target_mode
                     self.pipeline.set_mode(target_mode)
+                    if self.run_id:
+                        self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=target_mode)
                     self.console.print(f"[dim green]✓ ScopeGate mode switched to:[/] [bold]{target_mode.upper()}[/]")
                 else:
                     self.console.print(f"[bold red]Unknown mode:[/] {target_mode}. Choose from: {', '.join(valid_modes)}")
@@ -858,16 +965,28 @@ class ScopeForgeCLI:
             if not args:
                 self._show_scope()
             else:
-                target = args[0].strip()
+                sub = args[0].lower()
                 gate = self.pipeline.get_scope_gate()
-                try:
+                if sub == "remove" and len(args) > 1:
+                    target = args[1].strip()
                     if gate:
-                        gate.add_scope(target)
-                    if target not in self.current_scope:
-                        self.current_scope.append(target)
-                    self.console.print(f"[dim green]✓ Added target to authorized scopes:[/] [bold yellow]{target}[/]")
-                except ValueError as exc:
-                    self.console.print(f"[bold red]✗ Rejected scope:[/] {exc}")
+                        gate.remove_scope(target)
+                    self.current_scope = [s for s in self.current_scope if s != target]
+                    if self.run_id:
+                        self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                    self.console.print(f"[dim green]✓ Removed target from authorized scopes:[/] [bold yellow]{target}[/]")
+                else:
+                    target = args[1].strip() if (sub == "add" and len(args) > 1) else args[0].strip()
+                    try:
+                        if gate:
+                            gate.add_scope(target)
+                        if target not in self.current_scope:
+                            self.current_scope.append(target)
+                        if self.run_id:
+                            self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                        self.console.print(f"[dim green]✓ Added target to authorized scopes:[/] [bold yellow]{target}[/]")
+                    except ValueError as exc:
+                        self.console.print(f"[bold red]✗ Rejected scope:[/] {exc}")
 
         elif cmd == "/agent":
             if not args:
@@ -953,12 +1072,15 @@ class ScopeForgeCLI:
                 self.console.print("[dim]Conversation context is already minimal.[/dim]")
             else:
                 old_len = len(self.chat_history)
-                last_turn = self.chat_history[-2:]
-                self.chat_history = [
-                    HumanMessage(content="[Context Summary: Previous turns compacted to conserve token budget.]"),
-                    AIMessage(content="Understood. Previous context compacted."),
-                ] + last_turn
-                self.console.print(f"[dim green]✓ Context compacted from {old_len} to {len(self.chat_history)} messages.[/dim green]")
+                focus = " ".join(args).strip()
+                self.chat_history, _ = compact_chat_history(
+                    self.chat_history,
+                    session=self.session_mgr,
+                    run_id=self.run_id,
+                    focus=focus,
+                )
+                suffix = " (checkpoint saved to RunStore)" if self.run_id else ""
+                self.console.print(f"[dim green]✓ Context compacted from {old_len} to {len(self.chat_history)} messages{suffix}.[/dim green]")
 
         elif cmd == "/cost":
             self._show_cost()
@@ -996,7 +1118,7 @@ class ScopeForgeCLI:
         elif cmd in ("/tui", "/dashboard", "/gui"):
             self.console.print("[dim cyan]Switching to full-screen Textual dashboard...[/dim cyan]")
             from .tui.app import ScopeForgeTUIApp
-            app = ScopeForgeTUIApp()
+            app = ScopeForgeTUIApp(run_id=self.run_id, store_root=self.store_root)
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -1009,13 +1131,61 @@ class ScopeForgeCLI:
                     app.run()
                 except (KeyboardInterrupt, EOFError):
                     pass
+                self._sync_from_tui(app)
             self.console.clear()
             self.print_banner()
+
+        elif cmd in ("/run", "/resume", "/case", "/evidence", "/policy", "/coverage", "/findings", "/bundle", "/report"):
+            norm_raw = "/report closeout" if (cmd == "/report" and not args) else raw
+            wf = execute_workflow_command(
+                self.session_mgr,
+                self.pipeline,
+                norm_raw,
+                current_mode=self.sec_mode,
+                current_scope=self.current_scope,
+                session_findings=self.session_findings,
+            )
+            if wf.get("handled"):
+                if wf.get("run_id"):
+                    self.run_id = wf["run_id"]
+                if wf.get("mode"):
+                    self.sec_mode = wf["mode"]
+                if wf.get("scope") is not None:
+                    self.current_scope = list(wf["scope"])
+                if wf.get("restored"):
+                    restored = wf["restored"]
+                    self.chat_history = self.session_mgr.restore_langchain_messages(self.run_id)
+                    self.session_findings = list(restored["findings"])
+                    self.total_tokens = int(restored["total_tokens"])
+                    self.estimated_cost = float(restored["estimated_cost"])
+                self.console.print()
+                self.console.print(Markdown(wf.get("markdown", "")))
+                self.console.print()
+            else:
+                self.console.print(f"[bold red]Unknown command:[/] `{cmd}`. Type [bold white]/help[/] for available commands.")
+
+        elif cmd == "/permissions":
+            gate = self.pipeline.get_middleware("ApprovalGate")
+            report_md = execute_permissions_command(gate, args)
+            self.console.print()
+            self.console.print(Markdown(report_md))
+            self.console.print()
 
         else:
             self.console.print(f"[bold red]Unknown command:[/] `{cmd}`. Type [bold white]/help[/] for available commands.")
 
         return True
+
+    def _sync_from_tui(self, app: Any) -> None:
+        """Pull run_id/mode/scope/history changes back from TUI session on exit."""
+        tui_rid = getattr(app, "run_id", None)
+        if tui_rid:
+            self.run_id = tui_rid
+            self.session_mgr.run_id = tui_rid
+            try:
+                self._apply_resume(tui_rid)
+            except Exception:
+                pass
 
     def _show_help(self):
         """Display help panel with organized slash commands."""
@@ -1051,7 +1221,16 @@ class ScopeForgeCLI:
         table.add_row("/doctor", "Diagnostics", "Check environment, platform, models, and tools")
 
         # Category: Memory & Discovery
-        table.add_row("/scope [target]", "ScopeGate", "Inspect or add authorized domain/IP targets")
+        table.add_row("/scope [target]", "ScopeGate", "Inspect, add, or remove authorized domain/IP targets")
+        table.add_row("/run [subcommand]", "RunStore", "list | status | new | use <id> | close | export")
+        table.add_row("/resume [run_id]", "RunStore", "Restore RunStore history, scope, mode, and findings")
+        table.add_row("/case [subcommand]", "ProofGate", "list | show <id> | new ... | verify <id> | promote <id>")
+        table.add_row("/evidence [subcmd]", "EvidenceVault", "list | show <id> | redact <id> | verify <id>")
+        table.add_row("/policy import <f>", "Policy", "Import structured JSON/TOML RoE policy into active run")
+        table.add_row("/coverage", "Methodology", "Inspect T01-T12 coverage report for active run")
+        table.add_row("/findings", "Evidence", "List verified findings and leads in active run")
+        table.add_row("/report [case <id>]", "Reporting", "Build closeout summary or ProofGate-validated report")
+        table.add_row("/bundle", "Export", "Create secret-scanned portable .tar.gz run archive")
         table.add_row("/compact", "Context", "Compact conversation context to preserve token budget")
         table.add_row("/cost", "Metrics", "Display session token usage and estimated cost")
         table.add_row("/wiki [query]", "SecWiki", "Search security wiki knowledge base")
@@ -1444,8 +1623,9 @@ class ScopeForgeCLI:
                     self.console.print("[dim cyan]Switching to full-screen Textual dashboard...[/dim cyan]")
                     try:
                         from .tui.app import ScopeForgeTUIApp
-                        app = ScopeForgeTUIApp()
+                        app = ScopeForgeTUIApp(run_id=self.run_id, store_root=self.store_root)
                         await app.run_async()
+                        self._sync_from_tui(app)
                     except (KeyboardInterrupt, asyncio.CancelledError):
                         pass
                     except Exception as e:
@@ -1535,16 +1715,28 @@ def main():
     parser.add_argument(
         "-m",
         "--mode",
-        default="plan",
+        default=None,
         choices=["plan", "artifacts", "audit", "redteam", "blueteam", "live"],
-        help="ScopeGate operational mode (default: plan)",
+        help="ScopeGate operational mode (default: plan, or restored run mode on --resume)",
+    )
+    parser.add_argument(
+        "--run",
+        default=None,
+        help="Bind to an existing RunStore run ID (e.g. run_0001)",
+    )
+    parser.add_argument(
+        "--resume",
+        nargs="?",
+        const="latest",
+        default=None,
+        help="Resume the latest or a specific RunStore run ID (e.g. --resume or --resume run_0001)",
     )
     parser.add_argument(
         "-s",
         "--scope",
         nargs="+",
         default=None,
-        help="Authorized target domains or IPs (e.g. -s thangarasusamayal.vercel.app)",
+        help="Authorized target domains or IPs (e.g. -s api.example.com)",
     )
     parser.add_argument(
         "--model",
@@ -1571,6 +1763,12 @@ def main():
         help="Auto-approve sensitive security actions without interactive confirmation",
     )
     parser.add_argument(
+        "--permission-mode",
+        default="default",
+        choices=["default", "accept-edits", "plan-only", "auto"],
+        help="Granular tool permission mode (default: default)",
+    )
+    parser.add_argument(
         "--tui",
         action="store_true",
         help="Launch legacy full-screen Textual dashboard instead of interactive CLI",
@@ -1588,7 +1786,7 @@ def main():
     query_raw = (args.query or "").strip().lower()
     if args.tui or query_raw in ("tui", "--tui", "dashboard", "gui") or os.environ.get("SCOPEFORGE_UI") == "tui":
         from .tui.app import ScopeForgeTUIApp
-        app = ScopeForgeTUIApp()
+        app = ScopeForgeTUIApp(run_id=args.run, resume=args.resume, permission_mode=args.permission_mode)
         try:
             app.run()
         except (KeyboardInterrupt, EOFError):
@@ -1597,11 +1795,15 @@ def main():
 
     # Use standard Python asyncio event loop (uvloop has terminal/termios signal issues with prompt_toolkit)
     cli = ScopeForgeCLI(
-        mode=args.mode,
+        mode=args.mode or "plan",
         scope=args.scope,
         model=args.model,
         auto_approve=args.auto_approve,
         max_iterations=args.iterations,
+        run_id=args.run,
+        resume=args.resume,
+        mode_explicit=(args.mode is not None),
+        permission_mode=args.permission_mode,
     )
     if args.agent:
         cli.pending_agent = args.agent

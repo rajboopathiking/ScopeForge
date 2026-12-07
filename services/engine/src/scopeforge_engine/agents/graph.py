@@ -830,17 +830,74 @@ def _compact_context(messages: List[BaseMessage], max_messages: int = 24) -> Lis
 
     return header_msgs + [summary_msg] + rest_msgs[cut_idx:]
 
+
+def compact_chat_history(
+    messages: List[BaseMessage],
+    *,
+    session: Any = None,
+    run_id: Optional[str] = None,
+    focus: str = "",
+) -> Tuple[List[BaseMessage], str]:
+    """Build a structured context summary for `/compact` and persist a RunStore checkpoint."""
+    if len(messages) <= 2:
+        return list(messages), ""
+
+    dropped = messages[:-2]
+    last_turn = list(messages[-2:])
+
+    goals: List[str] = []
+    actions: List[str] = []
+    findings: List[str] = []
+    for msg in dropped:
+        content = " ".join(str(getattr(msg, "content", "") or "").splitlines()).strip()
+        if not content:
+            continue
+        if isinstance(msg, HumanMessage):
+            if len(goals) < 3 and not content.startswith("[Context Summary"):
+                goals.append(f"- {content[:200]}")
+        elif isinstance(msg, ToolMessage):
+            t_name = getattr(msg, "name", "tool") or "tool"
+            actions.append(f"- {t_name}: {content[:140]}")
+        elif isinstance(msg, AIMessage):
+            if len(findings) < 3:
+                findings.append(f"- {content[:220]}")
+
+    sections: List[str] = [f"[ScopeForge Structured Context Summary ({len(dropped)} turns compacted)]"]
+    if focus.strip():
+        sections.append(f"Focus Directive: {focus.strip()}")
+    if goals:
+        sections.append("Goals & Decisions:\n" + "\n".join(goals))
+    if actions:
+        sections.append("Observed Tool Runs:\n" + "\n".join(actions[-6:]))
+    if findings:
+        sections.append("Agent Notes & Conclusions:\n" + "\n".join(findings[-2:]))
+    summary_text = "\n".join(sections)
+
+    if session is not None and run_id and hasattr(session, "record_compaction"):
+        try:
+            session.record_compaction(run_id, summary_text)
+        except Exception:
+            pass
+
+    compacted = [
+        HumanMessage(content=summary_text),
+        AIMessage(content="Understood. Previous context compacted into structured working summary."),
+    ] + last_turn
+    return compacted, summary_text
+
 from pathlib import Path
 from ..a2a.bus import A2ABus
 from ..a2a.protocol import A2AIntent, A2AMessage
+from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
-from ..policy import CapabilityMint
+from ..policy import CapabilityMint, policy_from_engagement
+from ..proof_gate import evaluate as proof_gate_evaluate
 from ..rag.engine import LlamaSecRAG
 from ..reports import render_closeout
-from ..runs import RunStore
+from ..runs import RunStore, ValidationError as RunValidationError
 from ..sec_tools import (
     ALL_ARTIFACT_TOOLS,
     ALL_CODE_TOOLS,
@@ -872,8 +929,10 @@ from ..sec_tools import (
     web_surface_probe,
     write_file,
 )
-from ..sec_tools.runtime import SecurityRuntimeContext, use_security_context
+from ..sec_tools.runtime import SecurityRuntimeContext, get_security_context, use_security_context
+from ..session import HarnessSession
 from ..skills.manager import SkillManager
+from ..store import resolve_home
 from ..wiki.store import SecWiki
 from .custom_agent import CustomAgentLoader
 from .state import AgentState
@@ -896,6 +955,8 @@ READ_ONLY_PARALLEL_TOOLS = {
     "get_scope_status",
     "wiki_read",
     "wiki_list",
+    "run_list_cases",
+    "run_list_evidence",
 }
 
 
@@ -912,17 +973,21 @@ class MultiAgentSecOpsOrchestrator:
         a2a_bus: Optional[A2ABus] = None,
         skill_manager: Optional[SkillManager] = None,
         mcp_bridge: Optional[MCPBridge] = None,
+        store_root: Optional[Path] = None,
+        session: Optional[HarnessSession] = None,
     ):
+        self.store_root = resolve_home(store_root)
+        self.session = session or HarnessSession(store_root=self.store_root)
+        self.run_store = self.session.store
         self.provider_mgr = provider_manager or ProviderManager()
-        self.pipeline = pipeline or create_default_pipeline()
-        self.rag = rag or LlamaSecRAG()
-        self.wiki = wiki or SecWiki()
-        self.a2a_bus = a2a_bus or A2ABus()
-        self.skill_mgr = skill_manager or SkillManager()
-        self.mcp = mcp_bridge or MCPBridge()
-        self.custom_loader = CustomAgentLoader()
+        self.pipeline = pipeline or create_default_pipeline(store_root=self.store_root)
+        self.rag = rag or LlamaSecRAG(storage_dir=self.store_root / "rag_store")
+        self.wiki = wiki or SecWiki(wiki_dir=self.store_root / "wiki")
+        self.a2a_bus = a2a_bus or A2ABus(log_path=self.store_root / "a2a_log.jsonl")
+        self.skill_mgr = skill_manager or SkillManager(skills_dir=self.store_root / "skills")
+        self.mcp = mcp_bridge or MCPBridge(home=self.store_root)
+        self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
         self.mint = CapabilityMint()
-        self.run_store = RunStore(Path(".scopeforge"))
 
         self.graph = self._build_graph()
 
@@ -947,8 +1012,18 @@ class MultiAgentSecOpsOrchestrator:
             name for name in ("semgrep", "bandit", "gitleaks", "trivy", "nmap", "nuclei", "rg")
             if shutil.which(name)
         ]
+        rid = state.get("run_id") or self.session.run_id
+        cases_count = 0
+        evidence_count = 0
+        if rid:
+            try:
+                cases_count = len(self.run_store.list_cases(rid))
+                evidence_count = len(EvidenceVault(self.run_store, rid).list())
+            except Exception:
+                pass
         return (
             "[Active Engagement State]\n"
+            f"- Run ID: {rid or '(ephemeral)'} (Cases: {cases_count}, Evidence Artifacts: {evidence_count})\n"
             f"- ScopeGate Mode: {mode.upper()} (non-live modes enforce zero target egress)\n"
             f"- Authorized Scopes: {', '.join(scopes) if scopes else '(empty — unknown is denied)'}\n"
             f"- Session Budgets: {budgets_info}\n"
@@ -978,17 +1053,61 @@ class MultiAgentSecOpsOrchestrator:
             return gate.mode
         return "unknown"
 
+    @staticmethod
+    def _is_mock_model(chat_model: Any, active_cfg: Any) -> bool:
+        return bool(
+            getattr(chat_model, "is_mock", False)
+            or getattr(active_cfg, "provider", None) == ProviderType.MOCK
+            or "mock" in str(getattr(chat_model, "model_name", "")).lower()
+        )
+
     def _get_project_instructions(self) -> str:
-        """Load project instructions from SCOPEFORGE.md or CLAUDE.md if present."""
-        for name in ["SCOPEFORGE.md", "CLAUDE.md", ".scopeforge/instructions.md"]:
-            p = Path(name)
-            if p.exists() and p.is_file():
-                try:
-                    with open(p, "r", encoding="utf-8") as f:
-                        return f"\n[Project Guidelines from {name}]:\n" + f.read()[:4000]
-                except Exception:
-                    pass
-        return ""
+        """Load hierarchical project & rule instructions (SCOPEFORGE.md, CLAUDE.md, rules/*.md)."""
+        import os as _os
+
+        candidates: List[Path] = []
+        if not _os.getenv("SCOPEFORGE_HOME"):
+            candidates.append(Path.home() / ".scopeforge" / "CLAUDE.md")
+        candidates.extend([
+            self.store_root / "CLAUDE.md",
+            self.store_root / "instructions.md",
+            Path("CLAUDE.md"),
+            Path("SCOPEFORGE.md"),
+            Path(".scopeforge/instructions.md"),
+        ])
+        for rules_dir in (self.store_root / "rules", Path(".scopeforge/rules")):
+            try:
+                if rules_dir.is_dir():
+                    candidates.extend(sorted(rules_dir.glob("*.md")))
+            except OSError:
+                continue
+
+        sections: List[str] = []
+        seen: set[Path] = set()
+        total_chars = 0
+        MAX_TOTAL = 10000
+        for p in candidates:
+            try:
+                resolved = p.resolve()
+            except OSError:
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            try:
+                if p.exists() and p.is_file():
+                    text = p.read_text(encoding="utf-8", errors="ignore").strip()
+                    if not text:
+                        continue
+                    snippet = text[: min(3000, MAX_TOTAL - total_chars)]
+                    if snippet:
+                        sections.append(f"\n[Project Guidelines from {p.name}]:\n{snippet}")
+                        total_chars += len(snippet)
+                    if total_chars >= MAX_TOTAL:
+                        break
+            except OSError:
+                continue
+        return "\n".join(sections)
 
     def _invoke_tool_safely(self, tool_func: Any, args: Dict[str, Any], agent_name: str) -> str:
         """Execute a tool through the middleware pipeline."""
@@ -1020,7 +1139,7 @@ class MultiAgentSecOpsOrchestrator:
             spill_hint = ""
             try:
                 import datetime
-                spill_dir = Path(".scopeforge/runs/tool_spills")
+                spill_dir = self.store_root / "runs" / "tool_spills"
                 spill_dir.mkdir(parents=True, exist_ok=True)
                 clean_tool = "".join(c for c in tool_name if c.isalnum() or c in ("-", "_"))
                 spill_file = spill_dir / f"spill_{clean_tool}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
@@ -1037,8 +1156,8 @@ class MultiAgentSecOpsOrchestrator:
             )
         return out_str
 
-    def _run_subagent(self, agent_name: str, task: str) -> str:
-        """Execute a specialized or custom subagent, record A2A handover, and return output."""
+    def _resolve_subagent_spec(self, agent_name: str) -> tuple[str, str, Optional[Any], List[Any], str]:
+        """Resolve normalized subagent role, display label, custom config, tool allowlist, and prompt."""
         raw_name = agent_name.strip()
         agent_clean = raw_name.lower()
         if agent_clean.endswith("agent"):
@@ -1051,6 +1170,30 @@ class MultiAgentSecOpsOrchestrator:
                 break
 
         recipient_label = custom_cfg.name if custom_cfg else f"{agent_clean.capitalize()}Agent"
+        all_map = {getattr(t, "name", str(t)): t for t in ALL_SUITE_TOOLS}
+        if custom_cfg is not None:
+            role_tools = [all_map[t] for t in custom_cfg.tools if t in all_map] or list(ALL_SUITE_TOOLS)
+            sys_p = custom_cfg.system_prompt + "\nOnly report observed tool outputs; never invent results."
+        elif agent_clean == "recon":
+            role_tools = [recon_port_scan, web_surface_probe, parse_security_artifact, map_attack_surface, trace_code_symbols, evidence_recorder, view_file, glob_files, grep_search]
+            sys_p = "You are ReconAgent. Map authorized endpoints, ports, headers, and artifacts accurately."
+        elif agent_clean == "audit":
+            role_tools = [map_attack_surface, trace_code_symbols, sast_code_audit, cve_advisory_search, parse_security_artifact, diff_security_evidence, verify_finding_proof, view_file, glob_files, grep_search]
+            sys_p = "You are AuditAgent. Map attack surface, trace symbols, run AST taint SAST, dependency/CVE lookup, and artifact auditing with exact file/line citations."
+        elif agent_clean == "exploit":
+            role_tools = [falsifiable_poc_runner, web_surface_probe, parse_security_artifact, diff_security_evidence, verify_finding_proof, trace_code_symbols, evidence_recorder, view_file]
+            sys_p = "You are ExploitAgent. Design and run baseline-vs-one-variable differential tests and evaluate ProofGate."
+        elif agent_clean == "report":
+            role_tools = [verify_finding_proof, evidence_recorder, view_file, write_file] + self.wiki.create_tools()
+            sys_p = "You are ReportAgent. Compile reports exclusively from verified evidence refs and ProofGate results."
+        else:
+            role_tools = list(ALL_CODE_TOOLS) + list(ALL_ARTIFACT_TOOLS)
+            sys_p = "You are DevAgent. Execute workspace code inspection, diffs, edits, and tests accurately."
+        return agent_clean, recipient_label, custom_cfg, role_tools, sys_p
+
+    async def _run_subagent_async(self, agent_name: str, task: str) -> str:
+        """Execute a specialized or custom subagent asynchronously and record A2A handover."""
+        agent_clean, recipient_label, custom_cfg, role_tools, sys_p = self._resolve_subagent_spec(agent_name)
 
         self.a2a_bus.send(
             sender="Supervisor",
@@ -1071,57 +1214,26 @@ class MultiAgentSecOpsOrchestrator:
 
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
-        is_mock = (
-            getattr(chat_model, "is_mock", False)
-            or active_cfg.provider == ProviderType.MOCK
-            or "mock" in str(getattr(chat_model, "model_name", "")).lower()
-        )
+        is_mock = self._is_mock_model(chat_model, active_cfg)
 
         # Real LLM subagent execution with isolated context window (including CustomAgentLoader roles)
         if not is_mock and (custom_cfg is not None or agent_clean in ("recon", "audit", "exploit", "report", "dev")):
-            all_map = {getattr(t, "name", str(t)): t for t in ALL_SUITE_TOOLS}
-            if custom_cfg is not None:
-                role_tools = [all_map[t] for t in custom_cfg.tools if t in all_map] or list(ALL_SUITE_TOOLS)
-                sys_p = custom_cfg.system_prompt + "\nOnly report observed tool outputs; never invent results."
-            elif agent_clean == "recon":
-                role_tools = [recon_port_scan, web_surface_probe, parse_security_artifact, map_attack_surface, trace_code_symbols, evidence_recorder, view_file, glob_files, grep_search]
-                sys_p = "You are ReconAgent. Map authorized endpoints, ports, headers, and artifacts accurately."
-            elif agent_clean == "audit":
-                role_tools = [map_attack_surface, trace_code_symbols, sast_code_audit, cve_advisory_search, parse_security_artifact, diff_security_evidence, verify_finding_proof, view_file, glob_files, grep_search]
-                sys_p = "You are AuditAgent. Map attack surface, trace symbols, run AST taint SAST, dependency/CVE lookup, and artifact auditing with exact file/line citations."
-            elif agent_clean == "exploit":
-                role_tools = [falsifiable_poc_runner, web_surface_probe, parse_security_artifact, diff_security_evidence, verify_finding_proof, trace_code_symbols, evidence_recorder, view_file]
-                sys_p = "You are ExploitAgent. Design and run baseline-vs-one-variable differential tests and evaluate ProofGate."
-            elif agent_clean == "report":
-                role_tools = [verify_finding_proof, evidence_recorder, view_file, write_file] + self.wiki.create_tools()
-                sys_p = "You are ReportAgent. Compile reports exclusively from verified evidence refs and ProofGate results."
-            else:
-                role_tools = list(ALL_CODE_TOOLS) + list(ALL_ARTIFACT_TOOLS)
-                sys_p = "You are DevAgent. Execute workspace code inspection, diffs, edits, and tests accurately."
-
+            ctx = get_security_context()
             sub_state: AgentState = {
                 "messages": [HumanMessage(content=task)],
                 "active_agent": agent_clean,
                 "mode": self.get_current_mode(),
                 "scope": sorted(self.pipeline.get_scope_gate().authorized_scopes) if self.pipeline.get_scope_gate() else [],
                 "findings": [],
+                "run_id": ctx.run_id if ctx else self.session.run_id,
             }
-            sub_coro = self._execute_react_agent_loop(
+            sub_res = await self._execute_react_agent_loop(
                 agent_name=recipient_label,
                 system_prompt=sys_p,
                 tools=role_tools,
                 state=sub_state,
                 max_iterations=10,
             )
-            try:
-                asyncio.get_running_loop()
-                import concurrent.futures
-                import contextvars as _cv
-                _c = _cv.copy_context()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _pool:
-                    sub_res = _pool.submit(_c.run, asyncio.run, sub_coro).result(timeout=120.0)
-            except RuntimeError:
-                sub_res = asyncio.run(sub_coro)
             output = str(sub_res["messages"][-1].content) if sub_res.get("messages") else "(no subagent output)"
             if not output.startswith("⚠️ **LLM call failed**"):
                 self.a2a_bus.send(
@@ -1132,6 +1244,17 @@ class MultiAgentSecOpsOrchestrator:
                 )
                 return output
 
+        output = await asyncio.to_thread(self._run_subagent_offline, agent_name, agent_clean, task)
+        self.a2a_bus.send(
+            sender=recipient_label,
+            recipient="Supervisor",
+            intent=A2AIntent.TASK_RESULT,
+            payload={"task": task, "status": "COMPLETED", "summary": output[:200]},
+        )
+        return output
+
+    def _run_subagent_offline(self, agent_name: str, agent_clean: str, task: str) -> str:
+        """Deterministic offline subagent fallback when running mock models."""
         output = ""
         if agent_clean == "recon":
             gate = self.pipeline.get_scope_gate()
@@ -1202,14 +1325,150 @@ class MultiAgentSecOpsOrchestrator:
                 output = self._invoke_tool_safely(glob_files, {"pattern": "*"}, "DevAgent")
         else:
             output = f"Unknown subagent '{agent_name}'. Available: recon, audit, exploit, report, dev, CloudSecAgent, ApiSecAgent."
-
-        self.a2a_bus.send(
-            sender=recipient_label,
-            recipient="Supervisor",
-            intent=A2AIntent.TASK_RESULT,
-            payload={"task": task, "status": "COMPLETED", "summary": output[:200]},
-        )
         return output
+
+    def _run_subagent(self, agent_name: str, task: str) -> str:
+        """Synchronous bridge to `_run_subagent_async` preserving SecurityRuntimeContext."""
+        coro = self._run_subagent_async(agent_name=agent_name, task=task)
+        try:
+            asyncio.get_running_loop()
+            import concurrent.futures
+            import contextvars as _cv
+            _c = _cv.copy_context()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _pool:
+                return _pool.submit(_c.run, asyncio.run, coro).result(timeout=120.0)
+        except RuntimeError:
+            return asyncio.run(coro)
+
+    async def _spawn_subagents_async(self, tasks: List[Dict[str, str]]) -> str:
+        """Execute up to 6 independent subagent tasks concurrently via asyncio.gather."""
+        bounded = [t for t in tasks if isinstance(t, dict) and t.get("agent_name") and t.get("task")][:6]
+        if not bounded:
+            return json.dumps({"error": "No valid subagent tasks supplied (expected [{agent_name, task}])."})
+
+        async def _one(spec: Dict[str, str]) -> Dict[str, Any]:
+            res = await self._run_subagent_async(spec["agent_name"], spec["task"])
+            return {"agent_name": spec["agent_name"], "task": spec["task"], "output": res}
+
+        results = await asyncio.gather(*(_one(spec) for spec in bounded))
+        return json.dumps({"count": len(results), "results": results}, indent=2)
+
+    def _spawn_subagents(self, tasks_json: str) -> str:
+        """Synchronous wrapper for parallel subagent execution."""
+        try:
+            parsed = json.loads(tasks_json) if isinstance(tasks_json, str) else tasks_json
+        except ValueError as exc:
+            return json.dumps({"error": f"Invalid JSON tasks list: {exc}"})
+        if not isinstance(parsed, list):
+            return json.dumps({"error": "tasks_json must be a JSON array of {agent_name, task} objects."})
+        coro = self._spawn_subagents_async(parsed)
+        try:
+            asyncio.get_running_loop()
+            import concurrent.futures
+            import contextvars as _cv
+            _c = _cv.copy_context()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _pool:
+                return _pool.submit(_c.run, asyncio.run, coro).result(timeout=180.0)
+        except RuntimeError:
+            return asyncio.run(coro)
+
+    def _get_run_workflow_tools(self) -> List[Any]:
+        """RunStore / EvidenceVault / ProofGate tools shared across orchestrator and subagents."""
+        def _active_ctx_store():
+            ctx = get_security_context()
+            if ctx is not None and ctx.run_store is not None and ctx.run_id:
+                return ctx.run_store, ctx.run_id
+            if self.session.run_id:
+                return self.run_store, self.session.run_id
+            return None, None
+
+        def _run_list_cases_func(**kwargs) -> str:
+            store, rid = _active_ctx_store()
+            if not store or not rid:
+                return json.dumps({"error": "No active RunStore run_id"})
+            cases = store.list_cases(rid)
+            return json.dumps({"run_id": rid, "count": len(cases), "cases": cases}, indent=2)
+
+        def _run_create_case_func(
+            check_id: str,
+            asset: str,
+            hypothesis: str,
+            expected_rule: str,
+            baseline: str,
+            changed_variable: str,
+            observable_result: str,
+            stopping_point: str,
+            permission_ref: str = "operator:session",
+            actor_ref: str = "actor-a",
+            object_ref: str = "",
+        ) -> str:
+            store, rid = _active_ctx_store()
+            if not store or not rid:
+                return json.dumps({"error": "No active RunStore run_id"})
+            try:
+                created = store.create_case(
+                    rid,
+                    {
+                        "check_id": check_id,
+                        "asset": asset,
+                        "hypothesis": hypothesis,
+                        "expected_rule": expected_rule,
+                        "baseline": baseline,
+                        "changed_variable": changed_variable,
+                        "observable_result": observable_result,
+                        "stopping_point": stopping_point,
+                        "permission_ref": permission_ref,
+                        "actor_ref": actor_ref,
+                        "object_ref": object_ref or asset,
+                    },
+                )
+                return json.dumps({"status": "CREATED", "run_id": rid, "case": created}, indent=2)
+            except RunValidationError as exc:
+                return json.dumps({"error": str(exc)})
+
+        def _run_verify_case_func(case_id: str, promote_if_passed: bool = False) -> str:
+            store, rid = _active_ctx_store()
+            if not store or not rid:
+                return json.dumps({"error": "No active RunStore run_id"})
+            sess = HarnessSession(store_root=store.home, run_id=rid)
+            try:
+                if promote_if_passed:
+                    allowed, gate = sess.promote_case(rid, case_id, "validated_finding")
+                    return json.dumps({"run_id": rid, "case_id": case_id, "allowed": allowed, **gate}, indent=2)
+                gate = sess.evaluate_case_proof(rid, case_id)
+                return json.dumps({"run_id": rid, "case_id": case_id, **gate}, indent=2)
+            except RunValidationError as exc:
+                return json.dumps({"error": str(exc)})
+
+        def _run_list_evidence_func(**kwargs) -> str:
+            store, rid = _active_ctx_store()
+            if not store or not rid:
+                return json.dumps({"error": "No active RunStore run_id"})
+            items = EvidenceVault(store, rid).list()
+            return json.dumps({"run_id": rid, "count": len(items), "evidence": items}, indent=2)
+
+        return [
+            StructuredTool.from_function(
+                func=_run_list_cases_func,
+                name="run_list_cases",
+                description="List all T01-T12 verification cases and statuses in the active RunStore run.",
+            ),
+            StructuredTool.from_function(
+                func=_run_create_case_func,
+                name="run_create_case",
+                description="Create a falsifiable T01-T12 security case in the active RunStore run before testing.",
+            ),
+            StructuredTool.from_function(
+                func=_run_verify_case_func,
+                name="run_verify_case",
+                description="Evaluate ProofGate against EvidenceVault artifacts for a case_id and optionally promote to validated_finding only if every check passes.",
+            ),
+            StructuredTool.from_function(
+                func=_run_list_evidence_func,
+                name="run_list_evidence",
+                description="List immutable SHA-256 artifacts archived in the active run's EvidenceVault.",
+            ),
+        ]
 
     def _get_orchestrator_tools(self) -> List[Any]:
         """Create LangChain tools bound to orchestrator for autonomous multi-agent and harness operations."""
@@ -1325,6 +1584,14 @@ class MultiAgentSecOpsOrchestrator:
                 ),
             ),
             StructuredTool.from_function(
+                func=self._spawn_subagents,
+                name="spawn_subagents",
+                description=(
+                    "Execute up to 6 independent subagent tasks concurrently via asyncio.gather. "
+                    "Args: tasks_json (JSON array string of {'agent_name': ..., 'task': ...} objects)."
+                ),
+            ),
+            StructuredTool.from_function(
                 func=_send_a2a_message_func,
                 name="send_a2a_message",
                 description=(
@@ -1378,7 +1645,66 @@ class MultiAgentSecOpsOrchestrator:
                 name="get_scope_status",
                 description="Retrieve current read-only ScopeGate authorization status, active mode, and allowlist entries.",
             ),
-        ]
+        ] + self._get_run_workflow_tools()
+
+    async def _compact_messages_with_llm(
+        self,
+        chat_model: Any,
+        messages: List[BaseMessage],
+        *,
+        max_messages: int = 24,
+        is_mock: bool = False,
+        run_id: Optional[str] = None,
+    ) -> List[BaseMessage]:
+        """Structured LLM compaction when live; falls back cleanly to `_compact_context`."""
+        if len(messages) <= max_messages:
+            return messages
+        compacted = _compact_context(messages, max_messages=max_messages)
+        if is_mock or len(compacted) == len(messages):
+            return compacted
+
+        summary_idx = next(
+            (i for i, m in enumerate(compacted) if isinstance(m, SystemMessage) and "Context Compactor" in str(m.content)),
+            None,
+        )
+        if summary_idx is None:
+            return compacted
+
+        pruned_count = max(0, len(messages) - len(compacted) + 1)
+        pruned_slice = messages[:pruned_count]
+        excerpt_lines: List[str] = []
+        for pm in pruned_slice:
+            role = type(pm).__name__.replace("Message", "")
+            text = " ".join(str(getattr(pm, "content", "") or "").splitlines())[:240]
+            if text:
+                excerpt_lines.append(f"[{role}] {text}")
+        if not excerpt_lines:
+            return compacted
+
+        try:
+            synth = await chat_model.ainvoke([
+                SystemMessage(
+                    content=(
+                        "Summarize this prior agent history concisely into bullet sections: "
+                        "(1) Goal & Decisions, (2) Files Read/Edited & Commands Run, "
+                        "(3) Findings/Cases/Evidence IDs & Open Leads. Only cite observed items."
+                    )
+                ),
+                HumanMessage(content="\n".join(excerpt_lines[-20:])[:6000]),
+            ])
+            summary_txt = _extract_chunk_text(getattr(synth, "content", ""))
+            if summary_txt.strip():
+                compacted[summary_idx] = SystemMessage(
+                    content=f"[ScopeForge Structured Context Summary]\n{summary_txt.strip()}"
+                )
+                if run_id:
+                    try:
+                        self.session.record_compaction(run_id, summary_txt.strip())
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return compacted
 
     async def _execute_react_agent_loop(
         self,
@@ -1392,11 +1718,7 @@ class MultiAgentSecOpsOrchestrator:
         """Runs the autonomous ReAct (Reasoning -> Action -> Observation -> Synthesis) agent loop."""
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
-        is_mock = (
-            getattr(chat_model, "is_mock", False)
-            or active_cfg.provider == ProviderType.MOCK
-            or "mock" in str(getattr(chat_model, "model_name", "")).lower()
-        )
+        is_mock = self._is_mock_model(chat_model, active_cfg)
 
         tool_map = {getattr(t, "name", str(t)): t for t in tools}
         model_to_call = chat_model
@@ -1411,7 +1733,7 @@ class MultiAgentSecOpsOrchestrator:
         if catalog_text:
             full_system_prompt = f"{system_prompt}\n\n{catalog_text}"
 
-        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-14:])
+        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-24:])
         local_only = self._is_local_provider(active_cfg)
         prompt_msgs = self.pipeline.run_before_llm(
             prompt_msgs,
@@ -1428,7 +1750,13 @@ class MultiAgentSecOpsOrchestrator:
             native_tools_supported = True
 
             while iteration < max_iterations:
-                current_msgs = _compact_context(current_msgs, max_messages=24)
+                current_msgs = await self._compact_messages_with_llm(
+                    chat_model,
+                    current_msgs,
+                    max_messages=24,
+                    is_mock=is_mock,
+                    run_id=state.get("run_id"),
+                )
                 full_chunks = []
                 accumulated_stream = ""
 
@@ -2148,43 +2476,44 @@ class MultiAgentSecOpsOrchestrator:
             user_prefs = self.wiki.get_user_preferences()
             proj_rules = self._get_project_instructions()
 
-            # Routing heuristic / agent delegation (conservative, Open Code style:
-            # general chat stays on supervisor; specialists only on operational intent).
-            # Previous substring checks (`"port" in ...`, `"enum" in ...`) mis-routed
-            # general questions like "explain ports in docker" or "surface tension".
+            chat_model = self.provider_mgr.get_chat_model()
+            active_cfg = self.provider_mgr.get_active_config()
+            is_mock = self._is_mock_model(chat_model, active_cfg)
+
+            # Continuous Claude Code planner routing:
+            # 1. Explicit `/agent <name>` override or `[agent:xxx]` prefix always routes.
+            # 2. Explicit shell/search command prefixes (`$ `, `! `, `/search`, `/web`) fast-route to dev.
+            # 3. Live LLMs (`not is_mock`) remain on the continuous `supervisor` planner loop so
+            #    mixed security + coding workflows run end-to-end without single-node dead ends.
+            # 4. Offline mock mode keeps deterministic keyword routing for predictable unit/demo behavior.
             target_agent = "supervisor"
             intent = A2AIntent.TASK_DELEGATION
 
-            # Explicit routing override from `/agent <name>` (stored in state)
             forced_agent = str(state.get("forced_agent") or "").lower().strip()
             if forced_agent in ("recon", "audit", "exploit", "report", "dev", "supervisor"):
                 target_agent = forced_agent
-                # One-shot unless TUI re-sets it; clear after use is handled by caller
             else:
-                # Legacy prefix support: "[agent:xxx] query" (older TUI builds)
                 m_forced = re.match(r"\[agent:(\w+)\]\s*(.*)", str(last_message), re.DOTALL | re.IGNORECASE)
                 if m_forced and m_forced.group(1).lower() in ("recon", "audit", "exploit", "report", "dev"):
                     target_agent = m_forced.group(1).lower()
                     last_message = m_forced.group(2)
                     last_lower = str(last_message).lower()
-                else:
+                elif last_lower.startswith(("$ ", "! ", "/search", "/web", "/google")):
+                    target_agent = "dev"
+                elif is_mock:
                     def _has(pattern: str) -> bool:
                         return re.search(pattern, last_lower) is not None
 
-                    # Operational recon: needs action verb + target-ish context, not conceptual Q&A
                     is_conceptual = _has(r"\b(what is|what are|explain|difference|vs\.?\b|tension|how does|tutorial|in docker|docker.*port)\b")
                     has_target_hint = _has(r"(authorized|example\.com|localhost|127\.0\.0\.1|https?://|\btarget\b|\bscope\b|:\d+\b)")
                     has_recon_verb = _has(r"\b(port\s*scans?|nmap|recon(naissance)?|enumerate\s+(ports|hosts|subdomains|surface)|surface\s*(probe|map|enum)|open\s+ports?|scan\s+(the\s+)?target)\b")
                     if has_recon_verb and (has_target_hint or not is_conceptual):
-                        # Still avoid conceptual "explain ports in docker" style
                         if not (is_conceptual and not has_target_hint):
                             target_agent = "recon"
                     elif _has(r"\b(sast|static\s+analysis|cve-\d+|vuln\w*\s*(scan|audit|assess|check|review)|sqli|xss|idor|ssrf|cwe-\d+)\b") and _has(
                         r"\b(audit|scan|review|check|triage|correlat|find|cve|sast|sqli|xss|idor|ssrf)\b"
                     ):
-                        # Require security-operational context, not generic "review my code"
                         if has_target_hint or _has(r"\b(audit|sast|cve|vuln\w*|sqli|xss|idor|ssrf|cwe)\b"):
-                            # Generic "review my code for bugs" without sec keywords stays supervisor/dev
                             if _has(r"\b(sast|cve|vuln\w*|sqli|xss|idor|ssrf|cwe|owasp)\b"):
                                 target_agent = "audit"
                     elif _has(r"\b(poc|proof.of.concept|exploit(ation)?|falsif\w*|verify\s+(exploit|poc))\b") and (
@@ -2200,8 +2529,6 @@ class MultiAgentSecOpsOrchestrator:
                         or _has(r"\b(install\s+skill|install|clone|terminal|bash|shell|exec|run\s+command|run\s+in\s+terminal|mkdir|cp\s+-r)\b")
                         or _has(r"\b(google|web\s*search|search\s*(the\s*)?web|lookup\s*online|search\s*online|browse)\b")
                         or _has(r"\b(mcp|skills?)\b")
-                        or last_lower.startswith("$ ")
-                        or last_lower.startswith("! ")
                     ):
                         target_agent = "dev"
 
@@ -2221,14 +2548,7 @@ class MultiAgentSecOpsOrchestrator:
                     "a2a_log": state.get("a2a_log", []) + [a2a_msg.model_dump()],
                 }
 
-            # Direct supervisor response (Claude Code / Open Code general chat)
-            chat_model = self.provider_mgr.get_chat_model()
-            active_cfg = self.provider_mgr.get_active_config()
-            is_mock = (
-                getattr(chat_model, "is_mock", False)
-                or active_cfg.provider == ProviderType.MOCK
-                or "mock" in str(getattr(chat_model, "model_name", "")).lower()
-            )
+            # Direct supervisor response (Claude Code continuous planner)
             skills_info = self.skill_mgr.get_prompt_instructions(str(last_message))
             import os as _os
             import platform as _platform
@@ -2407,7 +2727,7 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     bash_cli,
-                ]
+                ] + self._get_run_workflow_tools()
                 audit_prompt = (
                     "You are AuditAgent — ScopeForge's static analysis, artifact audit, and CVE correlation specialist.\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
@@ -2506,7 +2826,7 @@ class MultiAgentSecOpsOrchestrator:
                     evidence_recorder,
                     view_file,
                     grep_search,
-                ]
+                ] + self._get_run_workflow_tools()
                 exploit_prompt = (
                     "You are ExploitAgent — ScopeForge's falsifiable vulnerability verifier.\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
@@ -2558,6 +2878,30 @@ class MultiAgentSecOpsOrchestrator:
             gate = self.pipeline.get_scope_gate()
             mode = gate.mode if gate else state.get("mode", "plan")
             scopes = sorted(gate.authorized_scopes) if gate else state.get("scope", [])
+            rid = state.get("run_id") or self.session.run_id
+
+            cases: List[Dict[str, Any]] = []
+            ev_list: List[Dict[str, Any]] = []
+            validated_lines: List[str] = []
+            lead_lines: List[str] = []
+            if rid:
+                try:
+                    cases = self.run_store.list_cases(rid)
+                    vault = EvidenceVault(self.run_store, rid)
+                    ev_list = vault.list()
+                    for c in cases:
+                        cid = c.get("case_id", "?")
+                        hyp = str(c.get("hypothesis", ""))[:90]
+                        if c.get("result") == "validated_finding":
+                            proof = self.session.evaluate_case_proof(rid, cid)
+                            if proof["passed"]:
+                                validated_lines.append(f"{cid}: {hyp}")
+                            else:
+                                lead_lines.append(f"{cid} (gaps: {', '.join(proof['gaps'])})")
+                        elif c.get("result") == "lead":
+                            lead_lines.append(f"{cid}: {hyp}")
+                except Exception:
+                    pass
 
             if findings:
                 rows = []
@@ -2574,15 +2918,17 @@ class MultiAgentSecOpsOrchestrator:
                 )
             else:
                 table_md = render_closeout({
-                    "run_id": state.get("run_id") or "session",
+                    "run_id": rid or "session",
                     "mode": mode,
                     "egress": "live" if mode == "live" else "none",
                     "scope": ", ".join(scopes) if scopes else "(none)",
                     "scope_date": "session",
                     "requested": state.get("mission", ""),
-                    "performed": "session assessment",
-                    "cases": [],
-                    "findings": [],
+                    "performed": f"{len(cases)} case(s), {len(ev_list)} evidence artifact(s)" if rid else "session assessment",
+                    "cases": cases,
+                    "findings": validated_lines,
+                    "leads": "\n".join(f"- {l}" for l in lead_lines) if lead_lines else "(none)",
+                    "locations": f"runs/{rid}/ (evidence: {len(ev_list)}, cases: {len(cases)})" if rid else "(see run directory)",
                 })
 
             response_text = (
@@ -2594,7 +2940,7 @@ class MultiAgentSecOpsOrchestrator:
                 sender="ReportAgent",
                 recipient="Supervisor",
                 intent=A2AIntent.TASK_RESULT,
-                payload={"report_status": "FINALIZED", "total_findings": len(findings)},
+                payload={"report_status": "FINALIZED", "total_findings": len(findings) or len(validated_lines)},
             )
 
             return {
@@ -2926,23 +3272,52 @@ class MultiAgentSecOpsOrchestrator:
         on_token: Optional[Callable[[str, str], None]] = None,
         max_iterations: int = 25,
         actor_sessions: Optional[Dict[str, Dict[str, Dict[str, str]]]] = None,
+        run_id: Optional[str] = None,
+        persist_run: bool = True,
     ) -> AgentState:
-        """Execute the LangGraph multi-agent pipeline bound to SecurityRuntimeContext."""
+        """Execute the LangGraph multi-agent pipeline bound to SecurityRuntimeContext and RunStore."""
         gate = self.pipeline.get_scope_gate()
+        active_run_id: Optional[str] = run_id or self.session.run_id
+
+        if persist_run:
+            if active_run_id:
+                try:
+                    self.run_store.get_run(active_run_id)
+                    self.session.run_id = active_run_id
+                    if gate and not scope and not gate.authorized_scopes:
+                        self.session.hydrate_pipeline_from_run(active_run_id, self.pipeline, cli_mode=mode)
+                except RunValidationError:
+                    active_run_id = None
+
         if gate:
             gate.set_mode(mode)
             gate.adapt_to_mission(user_message, scope)
             active_scope = sorted(list(gate.authorized_scopes))
-            policy = gate.build_policy()
             budgets = gate.budgets
             approvals = gate.approvals
         else:
             self.set_mode(mode)
             active_scope = list(scope) if scope else []
-            policy = None
             from ..policy import ApprovalLedger, BudgetTracker
             budgets = BudgetTracker()
             approvals = ApprovalLedger()
+
+        if persist_run:
+            if not active_run_id:
+                active_run_id = self.session.ensure_run(
+                    mode=mode,
+                    pipeline=self.pipeline,
+                    mission=user_message,
+                )
+            eng = self.session.sync_policy_to_run(active_run_id, self.pipeline, session_mode=mode)
+            if gate is not None:
+                policy = gate.build_policy() if gate._explicit_policy is not None else policy_from_engagement(eng)
+                if gate.authorized_scopes and not policy.include:
+                    policy = gate.build_policy()
+            else:
+                policy = policy_from_engagement(eng)
+        else:
+            policy = gate.build_policy() if gate else None
 
         sec_ctx = SecurityRuntimeContext(
             mode=mode,
@@ -2951,6 +3326,7 @@ class MultiAgentSecOpsOrchestrator:
             approvals=approvals,
             mint=self.mint,
             run_store=self.run_store,
+            run_id=active_run_id,
             workspace=Path.cwd(),
             actor_sessions=actor_sessions or {},
         )
@@ -2971,12 +3347,59 @@ class MultiAgentSecOpsOrchestrator:
             "forced_agent": forced_agent,
             "max_iterations": max_iterations,
             "token_usage": {"input_tokens": 0, "output_tokens": 0},
+            "run_id": active_run_id,
         }
 
-        tok = _stream_callback_var.set(on_token)
+        recorded_tool_events: List[Dict[str, Any]] = []
+        recorded_a2a_events: List[Dict[str, Any]] = []
+
+        def _recording_on_token(agent: str, chunk: str) -> None:
+            if isinstance(chunk, str) and chunk.startswith('{"__type__":'):
+                try:
+                    evt = json.loads(chunk)
+                    etype = evt.get("__type__")
+                    if etype in ("tool_call", "tool_result"):
+                        recorded_tool_events.append({"type": etype, "agent": agent, **evt})
+                    elif etype == "a2a_banner":
+                        recorded_a2a_events.append(evt)
+                except Exception:
+                    pass
+            if on_token is not None:
+                on_token(agent, chunk)
+
+        tok = _stream_callback_var.set(_recording_on_token)
         try:
             with use_security_context(sec_ctx):
                 final_state = await self.graph.ainvoke(initial_state)
+
+            if active_run_id:
+                final_state["run_id"] = active_run_id
+                try:
+                    final_state["evidence_store"] = [
+                        e["evidence_id"] for e in EvidenceVault(self.run_store, active_run_id).list()
+                    ]
+                except Exception:
+                    pass
+
+                if persist_run:
+                    final_msgs = final_state.get("messages") or []
+                    assistant_text = str(final_msgs[-1].content) if final_msgs else ""
+                    active_cfg = self.provider_mgr.get_active_config()
+                    model_id = f"{getattr(active_cfg.provider, 'value', active_cfg.provider)}/{active_cfg.model}"
+                    self.session.record_turn(
+                        active_run_id,
+                        user_message=user_message,
+                        assistant_message=assistant_text,
+                        active_agent=str(final_state.get("active_agent") or "supervisor"),
+                        mode=mode,
+                        model_name=model_id,
+                        tool_events=recorded_tool_events,
+                        a2a_events=recorded_a2a_events or list(final_state.get("a2a_log") or []),
+                        findings=list(final_state.get("findings") or []),
+                        token_usage=dict(final_state.get("token_usage") or {}),
+                        forced_agent=forced_agent,
+                    )
+
             return final_state
         finally:
             _stream_callback_var.reset(tok)

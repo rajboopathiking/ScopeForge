@@ -1,8 +1,10 @@
 """Middleware Pipeline for orchestrating interceptors."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..store import resolve_home
 from .base import BaseMiddleware
 from .scope_gate import ScopeGateMiddleware
 from .audit import AuditLoggingMiddleware
@@ -104,11 +106,14 @@ class MiddlewarePipeline:
 def create_default_pipeline(
     mode: str = "plan",
     authorized_scopes: Optional[List[str]] = None,
+    store_root: Optional[Path] = None,
+    permission_mode: str = "default",
 ) -> MiddlewarePipeline:
     """Create standard security-hardened middleware pipeline."""
+    root = resolve_home(store_root)
     return MiddlewarePipeline([
         RedactionMiddleware(),
         ScopeGateMiddleware(authorized_scopes=authorized_scopes, mode=mode),
-        ApprovalGateMiddleware(mode=mode),
-        AuditLoggingMiddleware(),
+        ApprovalGateMiddleware(mode=mode, permission_mode=permission_mode, store_root=root),
+        AuditLoggingMiddleware(log_path=root / "audit.jsonl"),
     ])

@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from langchain_core.tools import tool
 
+from ..store import resolve_home
+
 
 DEFAULT_PREFERENCES = """# User Preferences & Security Profile
 
@@ -43,7 +45,7 @@ class SecWiki:
     """Manages the persistent LLM Wiki and User Preference Memory."""
 
     def __init__(self, wiki_dir: Optional[Path] = None):
-        self.wiki_dir = wiki_dir or Path(".scopeforge/wiki")
+        self.wiki_dir = wiki_dir or (resolve_home() / "wiki")
         self.wiki_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_defaults()
 

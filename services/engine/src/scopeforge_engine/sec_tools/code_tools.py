@@ -20,6 +20,7 @@ from langchain_core.tools import tool
 from ..browser import BrowserCapture, BrowserUnavailable
 from ..policy import ApprovalLedger, BudgetTracker, decide, system_resolver
 from ..sandbox import clean_env, rlimit_preexec, wrap_command
+from ..store import resolve_home
 from .runtime import get_security_context
 
 SENSITIVE_PATH_MARKERS = (
@@ -86,6 +87,23 @@ def _validate_workspace_path(file_path: str, *, write: bool = False) -> Tuple[bo
     return True, resolved, ""
 
 
+def _record_ctx_read(path: Path, content_bytes: Optional[bytes] = None) -> None:
+    from .runtime import get_security_context
+
+    ctx = get_security_context()
+    if ctx is not None:
+        ctx.record_file_read(path, content_bytes=content_bytes)
+
+
+def _check_ctx_freshness(path: Path) -> Tuple[bool, str]:
+    from .runtime import get_security_context
+
+    ctx = get_security_context()
+    if ctx is None:
+        return True, ""
+    return ctx.check_file_freshness(path)
+
+
 @tool
 def view_file(file_path: str, start_line: int = 1, end_line: int = 100) -> str:
     """View the contents of a local file with line numbers and paging metadata.
@@ -118,6 +136,7 @@ def view_file(file_path: str, start_line: int = 1, end_line: int = 100) -> str:
 
         has_more = end < total_lines
         next_start = end + 1 if has_more else None
+        _record_ctx_read(path)
 
         return json.dumps({
             "file": str(path),
@@ -151,6 +170,9 @@ def edit_file(
         return json.dumps({"error": path_err, "file": file_path})
     if not path.exists() or not path.is_file():
         return json.dumps({"error": f"File not found: {file_path}"})
+    fresh_ok, fresh_err = _check_ctx_freshness(path)
+    if not fresh_ok:
+        return json.dumps({"error": fresh_err, "file": str(path), "stale": True})
 
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -172,6 +194,7 @@ def edit_file(
         new_data = data.replace(target_content, replacement_content) if replace_all else data.replace(target_content, replacement_content, 1)
         with open(path, "w", encoding="utf-8") as f:
             f.write(new_data)
+        _record_ctx_read(path, content_bytes=new_data.encode("utf-8"))
 
         first_idx = new_data.find(replacement_content)
         start_ln = new_data[:first_idx].count("\n") + 1 if first_idx >= 0 else 1
@@ -209,6 +232,10 @@ def write_file(
         return json.dumps({"error": path_err, "file": file_path})
     if path.exists() and not overwrite and not append and chunk_index == 0:
         return json.dumps({"error": f"File already exists and overwrite is set to False: {file_path}"})
+    if path.exists() and not append and chunk_index == 0:
+        fresh_ok, fresh_err = _check_ctx_freshness(path)
+        if not fresh_ok:
+            return json.dumps({"error": fresh_err, "file": str(path), "stale": True})
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,6 +243,7 @@ def write_file(
         with open(path, file_mode, encoding="utf-8") as f:
             f.write(content)
             f.flush()
+        _record_ctx_read(path)
 
         total_bytes = path.stat().st_size
         return json.dumps({
@@ -564,7 +592,7 @@ def bash_cli(command: str, timeout: int = 120, output_file: Optional[str] = None
         # Large output auto-spill safeguard: if stdout > 10,000 characters, preserve to disk
         spill_note = None
         if len(out_clean) > 10000:
-            spill_dir = Path(".scopeforge/runs/bash_outputs")
+            spill_dir = resolve_home() / "runs" / "bash_outputs"
             spill_dir.mkdir(parents=True, exist_ok=True)
             import datetime
             spill_file = spill_dir / f"bash_{proc.pid}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.log"

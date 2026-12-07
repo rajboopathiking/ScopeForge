@@ -2,7 +2,7 @@
 
 > Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
 
-**Version:** `0.1.29`  
+**Version:** `0.1.30`  
 **Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
 **License:** Apache-2.0  
 **Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)
@@ -48,8 +48,11 @@ pipx install scopeforge
 # or: pip install scopeforge
 # or: uvx scopeforge
 
-# Launch interactive TUI:
+# Interactive CLI / TUI & session resume:
 sf
+scopeforge --resume
+# Permission modes & scoped rules:
+scopeforge --permission-mode accept-edits -s api.example.com
 # or scriptable CLI:
 scopeforge init && scopeforge doctor
 scopeforge run start --mode plan
@@ -101,7 +104,7 @@ Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25
 
 ## Documentation Index
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.1.27` security hardening & verification suite updates)
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes)
 - **[docs/README.md](docs/README.md)** — Full documentation map
 - **[docs/setup.md](docs/setup.md)** — Prerequisites, layout, labs (`labs/tenancy-demo`), troubleshooting
 - **[docs/cybersecurity_harness_comparison.md](docs/cybersecurity_harness_comparison.md)** — Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks
