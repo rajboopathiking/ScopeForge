@@ -2,7 +2,8 @@
 // zero dependencies, deterministic `--json` / `--no-color` handling, stable
 // exit codes. Full agent/case/provider/tool commands land per-phase; the whole
 // documented tree parses today so `--help` is honest about what exists.
-import { EngineClient } from "@scopeforge/protocol";
+import { fileURLToPath } from "node:url";
+import { EngineClient, resolvePythonCommand } from "@scopeforge/protocol";
 import { validateCase } from "./case-store.js";
 import { EXIT } from "./exit-codes.js";
 import { ensureHome, homeDir, readConfig, runDir } from "./home.js";
@@ -40,10 +41,9 @@ export interface EngineSession {
 }
 
 export function defaultEngineEntry(): string {
-  return new URL(
-    "../../../services/engine/src/scopeforge_engine/server.py",
-    import.meta.url,
-  ).pathname;
+  return fileURLToPath(
+    new URL("../../../services/engine/src/scopeforge_engine/server.py", import.meta.url),
+  );
 }
 
 export async function defaultEngine(home: string): Promise<EngineSession> {
@@ -53,7 +53,7 @@ export async function defaultEngine(home: string): Promise<EngineSession> {
   if (!v.ok) throw new Error(v.error);
   const compat = checkProtocolCompat(enginePath, Number(PROTOCOL_VERSION_CLI.split(".")[0]));
   if (!compat.ok) throw new Error(compat.error);
-  const c = new EngineClient("python3", [enginePath], { env: { SCOPEFORGE_HOME: home } });
+  const c = new EngineClient(resolvePythonCommand(), [enginePath], { env: { SCOPEFORGE_HOME: home } });
   c.start();
   await c.initialize("terminal/0.1.0");
   return {
@@ -289,7 +289,7 @@ async function cmdDoctor(ctx: CliContext, p: Parsed, home: string): Promise<numb
   let pyDetail = "missing";
   try {
     const { spawnSync } = await import("node:child_process");
-    const r = spawnSync("python3", ["--version"], { encoding: "utf8" });
+    const r = spawnSync(resolvePythonCommand(), ["--version"], { encoding: "utf8" });
     pyDetail = String(r.stdout || r.stderr || "").trim() || "missing";
   } catch {
     /* missing */
