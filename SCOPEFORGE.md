@@ -2,7 +2,7 @@
 
 ## 1. Project Overview & Architecture
 ScopeForge is an autonomous developer and cybersecurity multi-agent harness inspired by Claude Code and Open Code.
-It combines a reactive Python Textual terminal interface (TUI) with a LangGraph multi-agent network, custom LLM providers, LlamaIndex RAG, persistent LLM Wiki memory, and ScopeGate cybersecurity Rules of Engagement (RoE).
+It combines an interactive CLI & reactive Textual terminal interface (TUI) with a continuous LangGraph planner & subagent team (`spawn_subagents`), custom LLM providers, SQLite FTS5 + BM25 RAG, persistent LLM Wiki memory, unified `RunStore`/`EvidenceVault`/`ProofGate` persistence, and ScopeGate cybersecurity Rules of Engagement (RoE).
 
 - **TUI Frontend**: `services/engine/src/scopeforge_engine/tui/`
 - **LangGraph Multi-Agent Team**: `services/engine/src/scopeforge_engine/agents/`
@@ -17,7 +17,8 @@ It combines a reactive Python Textual terminal interface (TUI) with a LangGraph 
   - Tamper-evident SHA-256 audit ledger (`.scopeforge/audit.jsonl`).
   - Sensitive credential & token redaction.
 - **Skills**: Modular `SKILL.md` playbooks located in `skills/` or `.scopeforge/skills/`.
-- **RAG & Wiki**: LlamaIndex vector store (`/rag`) and Markdown SecWiki (`/wiki`).
+- **RAG & Wiki**: Persisted SQLite FTS5 + BM25 knowledge store (`/rag`) and Markdown SecWiki (`/wiki`).
+- **Workflows & Permissions**: Durable `RunStore` + `--resume` checkpoints (`/run`, `/resume`, `/case`, `/evidence`, `/coverage`, `/findings`, `/compact`), read-before-edit staleness checks, and granular permission modes/rules (`/permissions`).
 
 ---
 

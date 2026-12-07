@@ -9,7 +9,7 @@ Both are local-first, inspectable, and reproducible. No telemetry by default.
 
 ```bash
 npm install -g @scopeforge/terminal
-pipx install scopeforge-engine   # or: uv tool install scopeforge-engine
+pipx install scopeforge          # or: uv tool install scopeforge
 # or: uv sync --extra browser   # for Playwright capture
 ```
 
@@ -18,7 +18,7 @@ Clean-machine install/uninstall is CI-tested on Linux, macOS, Windows.
 ### From source (offline-capable)
 
 ```bash
-git clone https://github.com/org/scopeforge
+git clone https://github.com/rajboopathiking/ScopeForge
 pnpm install
 uv sync --python 3.12 --all-extras
 pnpm generate:protocol

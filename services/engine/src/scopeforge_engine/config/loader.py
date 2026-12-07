@@ -1,7 +1,10 @@
 """Configuration loader for ScopeForge ScopeGate settings."""
 import json
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
+
+from ..store import resolve_home
 
 
 class ScopeGateConfig:
@@ -24,17 +27,25 @@ class ScopeGateConfig:
             ScopeGateConfig instance with loaded or default values.
         """
         if config_path is None:
-            # Search for config in current directory and parents
-            search_path = Path.cwd()
-            for _ in range(5):  # Search up to 5 parent directories
+            if os.environ.get("SCOPEFORGE_HOME"):
+                home = resolve_home()
                 for candidate_name in ["scopegate.json", "scopegate_config.json"]:
-                    candidate = search_path / ".scopeforge" / candidate_name
+                    candidate = home / candidate_name
                     if candidate.exists():
                         config_path = candidate
                         break
-                if config_path:
-                    break
-                search_path = search_path.parent
+            else:
+                # Search for config in current directory and parents
+                search_path = Path.cwd()
+                for _ in range(5):  # Search up to 5 parent directories
+                    for candidate_name in ["scopegate.json", "scopegate_config.json"]:
+                        candidate = search_path / ".scopeforge" / candidate_name
+                        if candidate.exists():
+                            config_path = candidate
+                            break
+                    if config_path:
+                        break
+                    search_path = search_path.parent
 
         if config_path and config_path.exists():
             try:

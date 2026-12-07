@@ -2,6 +2,21 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [0.1.30] — 2026-12-07
+
+### Unified Harness Workflows (`RunStore`, `EvidenceVault`, `ProofGate` & `--resume`)
+- **Cross-Surface State Unification (`session.py`, `graph.py`, `cli.py`, `tui/app.py`)**: Wired interactive CLI and Textual TUI runs cleanly to durable `RunStore` events, SHA-256 `EvidenceVault` records, `ProofGate` verification, and `--run` / `--resume` session restoration (`resolve_home()` `SCOPEFORGE_HOME` isolation).
+- **Workflow Slash Commands**: Added `/run`, `/resume`, `/case`, `/evidence`, `/policy`, `/coverage`, `/findings`, `/bundle`, and `/report` parity across CLI and TUI.
+
+### Claude Code-Style Execution Core (Track 2 High-ROI Core)
+- **Continuous Live Planner & Parallel Subagents (`graph.py`)**: Live LLMs stay in the continuous `supervisor` ReAct planner loop across mixed coding and security workflows (preserving `mock-secops` keyword routing and explicit `/agent` / shell / search prefixes), with `spawn_subagents` concurrency via `asyncio.gather`.
+- **Structured Compaction & Hierarchical Instructions (`graph.py`, `session.py`, `cli.py`, `tui/app.py`)**: Added structured live-LLM compaction inside the ReAct loop and shared `/compact` summarization persisting `context.compact` checkpoints to `RunStore` across `--resume`, plus hierarchical `CLAUDE.md`, `SCOPEFORGE.md`, and `.scopeforge/rules/*.md` loading.
+- **Read-Before-Edit Staleness Guard (`sec_tools/runtime.py`, `sec_tools/code_tools.py`)**: Snapshots file SHA-256 + mtime on `view_file`, blocks `edit_file` / `write_file` when files change externally on disk, and refreshes snapshots after successful edits.
+- **Granular Permissions, Scoped Rules & Diff Previews (`middleware/approval.py`, `cli.py`, `tui/`)**: Added `--permission-mode` and `/permissions` (`default`, `accept-edits`, `plan-only`, `auto`), persistent `.scopeforge/permissions.json` `allow`/`deny` rules, unified diff previews with `[s]`/`ALLOW RULE (S)` prompts, while preserving fail-closed gates on `SENSITIVE_TOOLS`, `mcp_*`, and destructive/network shell commands.
+
+### Packaging Hygiene
+- Replaced placeholder scope example in `cli.py`, removed unused `llama-index-core` requirement (SQLite FTS5 + BM25 is built in) and accidental `sourceforge` script alias, and updated packaging docs.
+
 ## [0.1.29] — 2026-12-06
 
 ### CLI UX Alignment, Startup Warning Fix & Mock Hygiene

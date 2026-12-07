@@ -4,7 +4,7 @@
 
 | Doc | What it covers | Source of truth |
 |---|---|---|
-| **[../CHANGELOG.md](../CHANGELOG.md)** | Release history (`v0.1.29` CLI polish, warning/mock hygiene, SAST taint, and MCP/RAG) | Git tags & releases |
+| **[../CHANGELOG.md](../CHANGELOG.md)** | Release history (`v0.1.30` unified `RunStore` workflows, continuous live planner, permissions & release notes) | Git tags & releases |
 | **[SCOPEFORGE_MANUAL.md](SCOPEFORGE_MANUAL.md)** | **Master Guide**: Complete system manual (TUI, LangGraph, RAG, Wiki, Skills, MCP, RoE, and Benchmarks) | Entire Suite Reference |
 | **[setup.md](setup.md)** | Prerequisites, quickstart, layout, daily loop, CLI, lab, providers, verification, packaging, troubleshooting | This file + `README.md` |
 | **[tui_guide.md](tui_guide.md)** | Claude Code & Open Code style Textual TUI user guide, shortcuts, layout, and commands | `scopeforge_engine/tui/` |

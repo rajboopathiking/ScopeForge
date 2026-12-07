@@ -1,8 +1,10 @@
 """SkillManager for discovery, activation, and prompt augmentation."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
+from ..store import resolve_home
 from .models import Skill
 
 
@@ -62,7 +64,7 @@ class SkillManager:
     """Manages skill discovery, loading, and automatic prompt injection."""
 
     def __init__(self, skills_dir: Optional[Path] = None):
-        self.skills_dir = skills_dir or Path(".scopeforge/skills")
+        self.skills_dir = skills_dir or (resolve_home() / "skills")
         self.skills_dir.mkdir(parents=True, exist_ok=True)
         self.skills: Dict[str, Skill] = {}
         self.active_skills: set[str] = set()
@@ -92,14 +94,18 @@ class SkillManager:
         search_dirs = [
             self.skills_dir,
             Path("skills"),
-            Path.home() / ".scopeforge" / "skills",
         ]
+        if not os.environ.get("SCOPEFORGE_HOME"):
+            search_dirs.append(Path.home() / ".scopeforge" / "skills")
         for s_dir in search_dirs:
-            if s_dir.exists():
-                for p in s_dir.glob("*/SKILL.md"):
-                    skill = Skill.from_skill_file(p)
-                    if skill and skill.name not in self.skills:
-                        self.skills[skill.name] = skill
+            try:
+                if s_dir.exists():
+                    for p in s_dir.glob("*/SKILL.md"):
+                        skill = Skill.from_skill_file(p)
+                        if skill and skill.name not in self.skills:
+                            self.skills[skill.name] = skill
+            except OSError:
+                continue
 
     def list_skills(self) -> List[Skill]:
         """Return all discovered skills."""
@@ -178,24 +184,32 @@ class SkillManager:
             else:
                 candidates.extend(temp_dir.glob("*"))
 
-            target_dirs = [self.skills_dir, Path.home() / ".scopeforge" / "skills"]
+            target_dirs = [self.skills_dir]
+            if not os.environ.get("SCOPEFORGE_HOME"):
+                target_dirs.append(Path.home() / ".scopeforge" / "skills")
             for cand in candidates:
                 if cand.is_dir() and (cand / "SKILL.md").exists():
                     s_name = cand.name
                     for t_dir in target_dirs:
-                        t_dir.mkdir(parents=True, exist_ok=True)
-                        dest = t_dir / s_name
-                        if dest.exists():
-                            shutil.rmtree(dest)
-                        shutil.copytree(cand, dest)
+                        try:
+                            t_dir.mkdir(parents=True, exist_ok=True)
+                            dest = t_dir / s_name
+                            if dest.exists():
+                                shutil.rmtree(dest)
+                            shutil.copytree(cand, dest)
+                        except OSError:
+                            continue
                     installed.append(s_name)
 
             if not installed and (temp_dir / "SKILL.md").exists():
                 s_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
                 for t_dir in target_dirs:
-                    dest = t_dir / s_name
-                    dest.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(temp_dir / "SKILL.md", dest / "SKILL.md")
+                    try:
+                        dest = t_dir / s_name
+                        dest.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(temp_dir / "SKILL.md", dest / "SKILL.md")
+                    except OSError:
+                        continue
                 installed.append(s_name)
 
             self._load_all()

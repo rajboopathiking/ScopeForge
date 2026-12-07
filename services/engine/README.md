@@ -13,11 +13,12 @@
 
 ## ⚡ What is ScopeForge?
 
-**ScopeForge** (`v0.1.29`) is a model-agnostic CLI/TUI agent harness and cybersecurity research workbench built to combine modern developer terminal UX with strict security boundaries:
+**ScopeForge** (`v0.1.30`) is a model-agnostic CLI/TUI agent harness and cybersecurity research workbench built to combine modern developer terminal UX with strict security boundaries:
 
 - **Fail-Closed Authorization Kernel (`ScopeGate` + `policy.py`)**: Empty scope means **denied**, never unrestricted. Mode enforcement (`plan` / `artifacts` = zero target egress; `live` = strict asset/IP match) prevents prompt text from mutating scope allowlists.
 - **DNS-Rebinding & SSRF Defense (`egress.py`)**: Canonicalizes URLs, resolves DNS once per hop into `Decision.resolved_ips`, rejects loopback/RFC1918/link-local/cloud-metadata IPs unless an explicit lab rule permits them, pins validated IPs on the TLS/TCP socket, re-checks redirect hops, and strips `Authorization`/`Cookie`/token headers cross-origin.
-- **OS Sandboxing & Secret Hygiene (`sandbox.py`, `redaction.py`, `audit.py`)**: Strips sensitive environment secrets before subprocess execution, wraps child processes with macOS Seatbelt / Linux `bwrap`/`unshare` + POSIX rlimits when available, redacts credentials before remote LLM calls (`before_llm`), fails closed when `ApprovalGateMiddleware` has no operator callback, and appends SHA-256 hash-chained audit logs.
+- **Fail-Closed Approvals, Permission Modes & Diff Previews (`middleware/approval.py`, `sandbox.py`)**: Strips sensitive environment secrets before subprocess execution, wraps child processes with macOS Seatbelt / Linux `bwrap`/`unshare` + POSIX rlimits, scrubs credentials `before_llm`, fails closed when `ApprovalGateMiddleware` has no callback, supports granular `--permission-mode` / `/permissions` rules (`default`, `accept-edits`, `plan-only`, `auto`) with unified diff previews (never bypassing `SENSITIVE_TOOLS`, `mcp_*`, or destructive/network commands), and appends SHA-256 hash-chained audit logs.
+- **Unified RunStore Sessions, Resume & Structured Compaction (`session.py`, `graph.py`)**: Persists interactive turns, `EvidenceVault` artifacts, `ProofGate` verdicts, and `context.compact` checkpoints across CLI/TUI `/run`, `/resume`, `/case`, `/evidence`, `/policy`, `/coverage`, `/findings`, `/bundle`, `/report`, and `/compact`.
 - **Real Security Analysis — Never Fabricated**: Static findings come from Python intra-procedural AST taint analysis + multi-language rules + lockfile/OSV/NVD correlation (plus optional `semgrep`, `bandit`, `gitleaks`, `trivy`); dynamic findings come from baseline-vs-one-variable HTTP experiments evaluated against deterministic `ProofGate` rules with immutable SHA-256 evidence records.
 
 ---
@@ -50,10 +51,10 @@ uv sync --extra browser   # enables Playwright capture_screenshot
 ### 3. Launch the Interactive TUI or CLI
 
 ```bash
-# Interactive Textual TUI (Claude Code / Open Code ergonomics):
+# Interactive CLI / TUI, RunStore resume & permission modes:
 sf
-# or:
-scopeforge
+scopeforge --resume
+scopeforge --permission-mode accept-edits -s api.example.com
 
 # Deterministic CLI / JSON-RPC engine entrypoints:
 scopeforge init && scopeforge doctor
@@ -90,7 +91,7 @@ Core guarantees enforced below the LLM layer:
 - `recon_port_scan` & `web_surface_probe`: Policy-bounded async TCP/TLS inspection and HTTP surface profiling.
 
 ### Coding, Context & Telemetry
-- `view_file` (line-paged), `edit_file` (`replace_all` support), `write_file` / `append_file` / `store_large_file` (chunked anti-truncation writes), `glob_files`, `grep_search` (context lines + binary skip), `git_status_tool` / `git_diff_tool` / `git_commit_tool`, `bash_cli`, `capture_screenshot`, and `google_web_search`.
+- `view_file` (line-paged with read-before-edit staleness detection), `edit_file` (`replace_all` + snapshot refresh), `write_file` / `append_file` / `store_large_file` (chunked anti-truncation writes), `glob_files`, `grep_search` (context lines + binary skip), `git_status_tool` / `git_diff_tool` / `git_commit_tool`, `bash_cli`, `spawn_subagents` (bounded parallel subagents), `capture_screenshot`, and `google_web_search`.
 - Concurrent execution in `MultiAgentSecOpsOrchestrator` for read-only parallel tool batches while preserving sequential ordering for writes, approvals, and state mutations.
 - Persisted **SQLite FTS5 + BM25** security RAG (`.scopeforge/rag_store/rag.db`), persistent **SecWiki** markdown memory (`.scopeforge/wiki/`), and persistent stdio **MCP** client sessions with dynamic Pydantic argument schemas.
 
