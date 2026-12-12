@@ -8,6 +8,7 @@ event and subject to router approval — never silent.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -169,7 +170,13 @@ class AnthropicCompatAdapter:
             "max_tokens": request.max_tokens or 1024,
         }
         if system:
-            body["system"] = system
+            # Opt-in prompt caching for the (stable) system prefix:
+            # SCOPEFORGE_PROMPT_CACHE=1 enables ephemeral cache_control.
+            if os.environ.get("SCOPEFORGE_PROMPT_CACHE", "").strip().lower() in ("1", "true", "yes"):
+                body["system"] = [{"type": "text", "text": system,
+                                   "cache_control": {"type": "ephemeral"}}]
+            else:
+                body["system"] = system
         if tools:
             body["tools"] = encode_tools(tools)
             body["tool_choice"] = tool_choice

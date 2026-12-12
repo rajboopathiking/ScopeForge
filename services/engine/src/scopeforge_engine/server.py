@@ -915,7 +915,8 @@ class Engine:
                                 trace) if mid is not None else None
             ledger = self.approvals.setdefault(rid, ApprovalLedger())
             if params.get("approved"):
-                ledger.grant(scope, kind if kind in ("one-shot", "session") else "one-shot")
+                ledger.grant(scope, kind if kind in ("one-shot", "session") else "one-shot",
+                             ttl_s=float(params.get("ttl_s") or 0))
                 try:
                     self.store.audit(rid, "approval.grant", f"{scope} ({kind})")
                 except (ValidationError, CorruptStore, StoreError, OSError):

@@ -2,6 +2,18 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.0] — 2026-12-12
+
+### Token Safety on the 1.4.x Line (merge of token-safety work)
+Merges the token-safety commit (`d407f42`, preserved on `token-safety-1.4.4-local`) onto the 1.4.7 line, keeping that line's slice checkpoints, loop guard, sandbox rlimit fix, and owner decision removing ScopeGate from the default pipeline.
+- **MCP binding cap**: `get_langchain_tools(query=..., limit=40)` relevance-ranked with hackbot force-included (289 tools previously cost ~51k tokens/request); `list_mcp_servers` summary-only.
+- **Cumulative-stream dedupe + text-repetition breaker** in the agent loop.
+- **Token-aware context window** (`context_manager.fit_window`, env/cfg budgets) at prompt assembly + per-iteration fit; compaction diet (LLM summary at most per +8 messages).
+- **Prompt caches**: tool catalog, project instructions (mtime fingerprint), skills prompt; opt-in Anthropic `cache_control` via `SCOPEFORGE_PROMPT_CACHE=1`.
+- **Execution budgets + resume gate** (env ceilings, `budget_paused` checkpoint, explicit-raise resume) and **approval TTL expiry + persisted history** with `/permissions history`.
+- **RAG injection gating** for short messages.
+- **Tests**: token-safety suite merged (`test_token_safety.py`, 13 tests) alongside the 1.4.x line suites.
+
 ## [1.4.7] — 2026-12-12
 
 ### Sandbox File-Size Limit + Discovery Loop Guard
