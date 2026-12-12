@@ -460,15 +460,25 @@ class ScopeGateMiddleware(BaseMiddleware):
 
         # 4. Require at least one authorized target for live target tools
         if tool_name in LIVE_NETWORK_TOOLS and not targets:
+            hint = ""
+            if tool_name == "capture_screenshot":
+                hint = (" Provide url= and output_file=, e.g. url='http://127.0.0.1:<dev-port>/' "
+                        "for a local dev server (loopback needs no scope) or url='file:///<local-path>' "
+                        "for a local HTML file.")
             return (
                 False,
-                f"ScopeGate Violation: Live security tool '{tool_name}' requires an explicit target within authorized scope.",
+                f"ScopeGate Violation: Live security tool '{tool_name}' requires an explicit target within authorized scope.{hint}",
                 tool_args,
             )
 
-        # 5. Validate every extracted destination through policy.py + DNS/SSRF rules
+        # 5. Validate every extracted destination through policy.py + DNS/SSRF rules.
+        # Local-file screenshots (file://) perform no network egress — like the
+        # loopback exemption in _check_target_with_kernel, they need no scope.
+        # Remote targets still go through the full kernel check below.
         policy = self.build_policy()
         for target in targets:
+            if tool_name == "capture_screenshot" and target.strip().lower().startswith("file:"):
+                continue
             ok, reason = self._check_target_with_kernel(target, policy, tool_name)
             if not ok:
                 return (
