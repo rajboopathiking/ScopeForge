@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.0] — 2026-12-12
+
+### Production Orchestration: Execution Budgets, Approval History, Stress Suite
+- **Execution budgets (`execution_budget.py`, agent loop)**: four independent per-turn ceilings resolved from env — `SCOPEFORGE_MAX_TOKENS_PER_TURN`, `SCOPEFORGE_MAX_TURN_SECONDS`, `SCOPEFORGE_MAX_TOOL_CALLS_PER_TURN`, `SCOPEFORGE_MAX_COST_USD_PER_TURN` (+ optional `SCOPEFORGE_PRICE_INPUT_PER_MTOK`/`_OUTPUT_PER_MTOK` for cost estimation; unset = unlimited). Tokens/tool-calls trigger *at* the limit (no overshoot iteration). On exhaustion the loop stops scheduling, skips synthesis spend, writes a `budget_paused` checkpoint (dimension, limit, used, snapshot), and reports why. Resume is gated: `run()` refuses while the exhausted dimension's limit hasn't been explicitly raised — budgets are never silently reset (`budget_allows_resume`).
+- **Approval expiry + history (`policy.py`, `middleware/approval.py`, `server.py`)**: `ApprovalLedger.grant(..., ttl_s)` with expiry purge on read (RPC `approval.respond` accepts `ttl_s`); the gate records every human/classifier/deny-rule/fail-closed decision and persists them to per-run `approvals.jsonl` (wired in `run()`), viewable via `/permissions history`. (Retry-After honoring in `models/http.py` already existed — verified, unchanged.)
+- **Initial running checkpoint**: every loop writes a `running` checkpoint at entry, so cancel/kill at any point leaves recoverable state (slice checkpoints then accumulate completed-call hashes, resumed hashes preserved by union).
+- **Tests**: 7 new tests (`test_execution_budgets.py`) — env resolution + cost math, token-budget stop with checkpoint content, tool-call budget, resume gate (blocked at same limit, allowed when raised), approval TTL expiry, persisted history round-trip + `/permissions history`, corrupt-checkpoint fail-soft, cancel-mid-tool recovery. Full suite: **305 Python + 38 TS green**.
+
 ## [1.3.0] — 2026-12-12
 
 ### Durable Background Execution + Run Lifecycle
