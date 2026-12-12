@@ -49,11 +49,17 @@ projections/event streams on top of it (no competing database).
 ## Release roadmap (rescoped)
 
 ### v1.2.0 — Execution reliability (unblock)
-1. **Authorized scope registration**: register `add_authorized_scope` LLM tool;
-   add to `SENSITIVE_TOOLS` (ApprovalGate hard gate — classifier can never
-   approve; human approval persists via existing approval flow + audit).
-   Validate target via `ScopeGateMiddleware.add_scope` (forbidden patterns
-   rejected there already); sync engagement; return updated scopes.
+1. **Human-in-the-loop scope authorization**: `add_authorized_scope` LLM tool
+   (supervisor/dev only) whose *first* action is an explicit
+   `ask_user_question` HITL prompt naming the exact target — one prompt total,
+   no JIT gate injection and no double approval. On approve: deterministic
+   code validates (`ScopeGateMiddleware.add_scope` — forbidden/metadata/
+   private targets are refused *before* asking), registers the scope, syncs
+   engagement (survives resume), and returns updated scopes; on deny/timeout/
+   no user channel: fail-closed deny. Not in `SENSITIVE_TOOLS` (the HITL prompt
+   *is* the approval; a second ApprovalGate prompt would double-stop), but
+   rate-limited per run against prompt spam. Supervisor rule: when a target is
+   unscoped, call this tool — never probe first, never investigate internals.
 2. **Iteration slices**: `MAX_ITERATIONS_PER_SLICE=25`, per-turn ceiling
    (default 200, env `SCOPEFORGE_MAX_ITERATIONS`), continuation instead of
    forced synthesis while actionable; repeated-identical-tool-call detection
