@@ -159,3 +159,14 @@ def needs_compaction(messages: List[BaseMessage], *, token_budget: int,
                      threshold: float = COMPACTION_THRESHOLD) -> bool:
     avail = max(1000, int(token_budget) - int(reserve_output_tokens))
     return total_tokens(messages) > avail * float(threshold)
+
+
+def prompt_overhead_report(messages: List[BaseMessage]) -> Dict[str, Any]:
+    """Baseline measurement: where prompt tokens go (system vs rest)."""
+    sys_tokens = estimate_message_tokens(messages[0]) if messages else 0
+    return {
+        "total_tokens": total_tokens(messages),
+        "system_tokens": sys_tokens,
+        "message_count": len(messages),
+        "avg_message_tokens": (total_tokens(messages) // len(messages)) if messages else 0,
+    }

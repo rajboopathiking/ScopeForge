@@ -39,10 +39,17 @@ def _extract_chunk_text(chunk_content: Any) -> str:
     return str(chunk_content)
 
 
+_CATALOG_CACHE: Dict[tuple, str] = {}
+
+
 def _format_tools_prompt_catalog(tools: List[Any]) -> str:
     """Format available tools with parameter schemas and clear tool-calling guidelines."""
     if not tools:
         return ""
+    _cache_key = tuple(getattr(t, "name", str(t)) for t in tools)
+    _hit = _CATALOG_CACHE.get(_cache_key)
+    if _hit is not None:
+        return _hit
     lines = [
         "## AVAILABLE TOOLS AND CALLING CONVENTIONS",
         "You have access to the following local tools in this workspace. "
@@ -97,7 +104,11 @@ def _format_tools_prompt_catalog(tools: List[Any]) -> str:
         "- MULTI-STEP LONG RUNNING TASKS: When accomplishing a multi-step objective, execute each step sequentially using your tools. After receiving each tool result, proceed immediately to the next tool until the entire goal is completed.",
         "- NEVER claim you executed an action or describe results in prose without actually invoking the tool.",
     ])
-    return "\n".join(lines)
+    _catalog = "\n".join(lines)
+    if len(_CATALOG_CACHE) > 16:
+        _CATALOG_CACHE.clear()
+    _CATALOG_CACHE[_cache_key] = _catalog
+    return _catalog
 
 
 def _normalize_tool_call(name: str, args: Dict[str, Any], tool_map: Optional[Dict[str, Any]] = None) -> tuple[str, Dict[str, Any]]:
@@ -896,6 +907,9 @@ from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
 from ..context_manager import fit_window, needs_compaction, resolve_context_budget
+from ..task_ledger import apply_operation as _ledger_apply
+from ..task_ledger import get_task as _ledger_get
+from ..task_ledger import render_ledger_for_prompt
 from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
@@ -1060,6 +1074,14 @@ class MultiAgentSecOpsOrchestrator:
                     )
             except Exception:
                 _cp_line = ""
+        _ledger_line = ""
+        if rid:
+            try:
+                _lt = _ledger_get(self.run_store, rid)
+                if _lt:
+                    _ledger_line = "\n" + render_ledger_for_prompt(_lt)
+            except Exception:
+                _ledger_line = ""
         return (
             "[Active Engagement State]\n"
             f"- Run ID: {rid or '(ephemeral)'} (Cases: {cases_count}, Evidence Artifacts: {evidence_count})\n"
@@ -1072,6 +1094,7 @@ class MultiAgentSecOpsOrchestrator:
             + (f", {', '.join(custom_names)}" if custom_names else "")
             + (f"\n- SessionStart Hook Output:\n{hook_ctx}" if hook_ctx else "")
             + _cp_line
+            + _ledger_line
         )
 
     def set_mode(self, mode: str):
@@ -1235,6 +1258,17 @@ class MultiAgentSecOpsOrchestrator:
 
         sections: List[str] = []
         seen: set[Path] = set()
+        # Fingerprint cache: rules files rarely change mid-session.
+        try:
+            _fp = tuple(
+                (str(p), p.stat().st_mtime_ns, p.stat().st_size)
+                for p in candidates if p.exists() and p.is_file()
+            )
+        except OSError:
+            _fp = ()
+        _cache = getattr(self, "_proj_rules_cache", None)
+        if _cache is not None and _fp and _cache[0] == _fp:
+            return _cache[1]
         total_chars = 0
         MAX_TOTAL = 10000
         for p in candidates:
@@ -1258,7 +1292,12 @@ class MultiAgentSecOpsOrchestrator:
                         break
             except OSError:
                 continue
-        return "\n".join(sections)
+        _joined = "\n".join(sections)
+        try:
+            self._proj_rules_cache = (_fp, _joined)
+        except Exception:
+            pass
+        return _joined
 
     def _build_auto_classifier(self):
         """LLM classifier for permission_mode='auto' (env-gated, fail-closed).
@@ -1557,6 +1596,10 @@ class MultiAgentSecOpsOrchestrator:
             except Exception:
                 _fork_msgs = _src[-12:]
             _fork_findings = list(_snapshot.get("findings", []) or [])
+        if _fork in ("full", "summary"):
+            _snap_ledger_txt = _snapshot.get("task_ledger") if isinstance(_snapshot, dict) else None
+            if _snap_ledger_txt:
+                sys_p = sys_p + f"\n\n[Inherited task ledger]\n{_snap_ledger_txt}"
 
         self.a2a_bus.send(
             sender="Supervisor",
@@ -1853,6 +1896,31 @@ class MultiAgentSecOpsOrchestrator:
                                        worktree_name=worktree_name or "",
                                        fork_context=fork_context or "none")
 
+        def _todo_write_func(operation: str, task_id: str = "", goal: str = "",
+                             step_id: str = "", title: str = "",
+                             evidence_ref: str = "", reason: str = "") -> str:
+            try:
+                rid = getattr(self.session, "run_id", None)
+                if not rid:
+                    rid = self.session.ensure_run(mode=self.get_current_mode(), pipeline=self.pipeline)
+                proj = _ledger_apply(
+                    self.run_store, rid, operation,
+                    task_id=task_id or "", goal=goal or "", step_id=step_id or "",
+                    title=title or "", evidence_ref=evidence_ref or "", reason=reason or "")
+                return json.dumps({"ok": True, "run_id": rid, "task": proj}, indent=2, default=str)
+            except Exception as exc:
+                return json.dumps({"ok": False, "error": str(exc)[:500]})
+
+        def _todo_read_func(task_id: str = "") -> str:
+            try:
+                rid = getattr(self.session, "run_id", None)
+                if not rid:
+                    return json.dumps({"tasks": {}, "note": "no active run yet"})
+                return json.dumps({"run_id": rid, "task": _ledger_get(self.run_store, rid, task_id or "")},
+                                  indent=2, default=str)
+            except Exception as exc:
+                return json.dumps({"ok": False, "error": str(exc)[:500]})
+
         def _run_isolated_skill_func(skill_name: str, task: str) -> str:
             skill = self.skill_mgr.get_skill(skill_name)
             if skill is None:
@@ -2074,6 +2142,22 @@ class MultiAgentSecOpsOrchestrator:
                 func=_run_isolated_skill_func,
                 name="run_isolated_skill",
                 description="Run a skill in an isolated subagent context (its instructions + allowed-tools only, fresh window). Use for skills declared with 'context: fork'. Args: skill_name, task.",
+            ),
+            StructuredTool.from_function(
+                func=_todo_write_func,
+                name="todo_write",
+                description=(
+                    "Persistent task ledger operations (survive compaction/restart). "
+                    "operation: create(goal) | add_step(title) | start(step_id) | "
+                    "complete(step_id, evidence_ref REQUIRED) | block(step_id, reason) | "
+                    "record_finding(evidence_ref) | pause | resume | complete_task. "
+                    "Use for any multi-step objective; keep the ledger current as you work."
+                ),
+            ),
+            StructuredTool.from_function(
+                func=_todo_read_func,
+                name="todo_read",
+                description="Read the persistent task ledger (current task projection: goal, steps+statuses, findings). Optional task_id for a specific task.",
             ),
             StructuredTool.from_function(
                 func=_add_mcp_server_func,
@@ -2673,6 +2757,21 @@ class MultiAgentSecOpsOrchestrator:
                         "arguments repeatedly. Vary your approach or finish with a summary — "
                         "identical retries will be stopped."
                     )))
+                # Fork-snapshot refresh (Phase 5): mid-loop forks inherit the
+                # latest messages + task ledger, not loop-entry state.
+                try:
+                    _snap_rid = state.get("run_id") or getattr(self.session, "run_id", None)
+                    _snap_ledger = None
+                    if _snap_rid:
+                        _snap_ledger = render_ledger_for_prompt(
+                            _ledger_get(self.run_store, _snap_rid)) or None
+                    self._fork_snapshot = {
+                        "messages": list(current_msgs),
+                        "findings": list(state.get("findings", []) or []),
+                        "task_ledger": _snap_ledger,
+                    }
+                except Exception:
+                    pass
                 response = iter_resp
                 if _loop_guard_stop:
                     response = AIMessage(content=(
