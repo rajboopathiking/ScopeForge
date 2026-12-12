@@ -1045,6 +1045,21 @@ class MultiAgentSecOpsOrchestrator:
             except Exception:
                 pass
         hook_ctx = getattr(self, "_hook_session_context", "")
+        _cp_line = ""
+        if rid:
+            try:
+                from ..checkpoints import load_checkpoint
+
+                _cp = load_checkpoint(self.run_store, rid)
+                if _cp:
+                    _cp_line = (
+                        f"\n- Resume Checkpoint: v{_cp.get('checkpoint_version')} status={_cp.get('status')} "
+                        f"iterations={_cp.get('iteration_count')} "
+                        f"completed-calls={len(_cp.get('completed_call_hashes') or [])} "
+                        "(identical side-effecting calls will be skipped, not replayed)"
+                    )
+            except Exception:
+                _cp_line = ""
         return (
             "[Active Engagement State]\n"
             f"- Run ID: {rid or '(ephemeral)'} (Cases: {cases_count}, Evidence Artifacts: {evidence_count})\n"
@@ -1056,6 +1071,7 @@ class MultiAgentSecOpsOrchestrator:
             f"- Specialist Agents Available: recon, audit, exploit, report, dev"
             + (f", {', '.join(custom_names)}" if custom_names else "")
             + (f"\n- SessionStart Hook Output:\n{hook_ctx}" if hook_ctx else "")
+            + _cp_line
         )
 
     def set_mode(self, mode: str):
@@ -2180,6 +2196,17 @@ class MultiAgentSecOpsOrchestrator:
             pass
         return compacted
 
+    # Tools whose identical re-execution after an interruption must be skipped
+    # when a resume checkpoint proves they already completed (Phase 4 idempotency).
+    SIDE_EFFECTING_TOOLS = {
+        "edit_file", "write_file", "append_file", "store_large_file",
+        "git_commit_tool", "bash_cli", "bash_security_exec",
+        "falsifiable_poc_runner", "recon_port_scan", "web_surface_probe",
+        "capture_screenshot", "add_mcp_server", "install_skill",
+        "add_authorized_scope", "worktree_create", "worktree_remove",
+        "bash_background_run", "bash_background_kill",
+    }
+
     async def _execute_react_agent_loop(
         self,
         agent_name: str,
@@ -2197,6 +2224,20 @@ class MultiAgentSecOpsOrchestrator:
             }
         except Exception:
             pass
+        # Resume reconciliation seed (Phase 4): side-effecting calls already
+        # completed before an interruption must never replay.
+        _resumed_hashes: set = set()
+        _completed_calls: List[Dict[str, Any]] = []
+        _completed_hashes: set = set()
+        try:
+            from ..checkpoints import completed_call_hashes, load_checkpoint
+
+            _rid0 = state.get("run_id") or getattr(self.session, "run_id", None)
+            if _rid0:
+                _resumed_hashes = completed_call_hashes(
+                    load_checkpoint(self.run_store, _rid0))
+        except Exception:
+            _resumed_hashes = set()
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
         is_mock = self._is_mock_model(chat_model, active_cfg)
@@ -2257,6 +2298,18 @@ class MultiAgentSecOpsOrchestrator:
                                    "slice": _slices_done[0], "turn_ceiling": turn_ceiling},
                     })
                     self.run_store.checkpoint(_rid)
+                except Exception:
+                    pass
+                try:
+                    from ..checkpoints import write_checkpoint
+
+                    write_checkpoint(self.run_store, _rid, {
+                        "status": "running", "agent": agent_name,
+                        "iteration_count": int(it), "slices": int(_slices_done[0]),
+                        "turn_ceiling": int(turn_ceiling),
+                        "completed_call_hashes": sorted(_completed_hashes),
+                        "completed_calls": list(_completed_calls[-50:]),
+                    })
                 except Exception:
                     pass
 
@@ -2567,35 +2620,39 @@ class MultiAgentSecOpsOrchestrator:
                     if cb:
                         cb(agent_name.lower(), json.dumps({"__type__": "tool_call", "name": tc_name, "args": tc_args}))
 
+                async def _exec_one(tc_name, tc_args, tc_id, _h):
+                    # Resume reconciliation: identical side-effecting calls that
+                    # already completed before an interruption are never replayed.
+                    if _h in _resumed_hashes and tc_name in self.SIDE_EFFECTING_TOOLS:
+                        return (f"[resume-skip: identical {tc_name} call already completed "
+                                "before interruption; not replayed]")
+                    if tc_name not in tool_map:
+                        return f"Tool '{tc_name}' is not registered."
+                    out = await asyncio.to_thread(
+                        self._invoke_tool_safely, tool_map[tc_name], tc_args,
+                        f"{agent_name.capitalize()}Agent")
+                    if (tc_name in self.SIDE_EFFECTING_TOOLS
+                            and not str(out).startswith(("[Tool Blocked", "[Hook Blocked"))):
+                        _completed_hashes.add(_h)
+                        _completed_calls.append({"hash": _h, "tool": tc_name})
+                    return out
+
                 can_run_parallel = len(parsed_calls) > 1 and all(
                     name in READ_ONLY_PARALLEL_TOOLS and name in tool_map for name, _, _ in parsed_calls
                 )
                 if can_run_parallel:
                     results = await asyncio.gather(*(
-                        asyncio.to_thread(
-                            self._invoke_tool_safely,
-                            tool_map[tc_name],
-                            tc_args,
-                            f"{agent_name.capitalize()}Agent",
-                        )
-                        for tc_name, tc_args, _ in parsed_calls
+                        _exec_one(tc_name, tc_args, tc_id, _h)
+                        for (tc_name, tc_args, tc_id), (_h, _tn) in zip(parsed_calls, tc_hashes)
                     ))
                     for (tc_name, _tc_args, tc_id), t_out in zip(parsed_calls, results):
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
                 else:
-                    for tc_name, tc_args, tc_id in parsed_calls:
+                    for (tc_name, tc_args, tc_id), (_h, _tn) in zip(parsed_calls, tc_hashes):
                         await asyncio.sleep(0.01)
-                        if tc_name in tool_map:
-                            t_out = await asyncio.to_thread(
-                                self._invoke_tool_safely,
-                                tool_map[tc_name],
-                                tc_args,
-                                f"{agent_name.capitalize()}Agent",
-                            )
-                        else:
-                            t_out = f"Tool '{tc_name}' is not registered."
+                        t_out = await _exec_one(tc_name, tc_args, tc_id, _h)
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         await asyncio.sleep(0.01)
@@ -3006,6 +3063,21 @@ class MultiAgentSecOpsOrchestrator:
                 "turn_ceiling": int(turn_ceiling),
                 "loop_guard_stopped": bool(_loop_guard_stop),
             })
+        except Exception:
+            pass
+        try:
+            if agent_name == "supervisor":
+                _ridf = state.get("run_id") or getattr(self.session, "run_id", None)
+                if _ridf:
+                    from ..checkpoints import write_checkpoint
+
+                    write_checkpoint(self.run_store, _ridf, {
+                        "status": "completed", "agent": agent_name,
+                        "iteration_count": int(iteration), "slices": int(_slices_done[0]),
+                        "turn_ceiling": int(turn_ceiling),
+                        "completed_call_hashes": sorted(_completed_hashes | _resumed_hashes),
+                        "completed_calls": list(_completed_calls[-50:]),
+                    })
         except Exception:
             pass
         response = self.pipeline.run_after_llm(response, {"agent": agent_name.capitalize()})
