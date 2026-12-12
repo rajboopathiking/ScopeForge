@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -64,33 +63,13 @@ class MCPBridge:
         self.client.close_server(name)
         return self.registry.disable_server(name)
 
-    def get_langchain_tools(self, *, query: str = "", limit: Optional[int] = 40) -> List[BaseTool]:
-        """Expose discovered MCP tools as LangChain tools, capped for context safety.
-
-        Binding hundreds of MCP tool schemas costs ~50k tokens *per request*
-        (measured: 289 tools ≈ 204k chars). Default cap keeps the most
-        query-relevant tools (keyword overlap on name+description) and always
-        force-includes the bundled `hackbot` server's tools. Pass limit=None
-        for uncapped inventory displays (CLI/TUI listings).
-        """
-        pairs = []
+    def get_langchain_tools(self) -> List[BaseTool]:
+        """Expose one real LangChain tool per discovered MCP tool."""
+        tools: List[BaseTool] = []
         for s in self.registry.get_enabled():
             for t in self._discover_cached(s):
-                pairs.append((s, t))
-        if limit is None or len(pairs) <= limit:
-            return [self._make_tool(s, t) for s, t in pairs]
-        qtoks = set(re.findall(r"[a-z0-9_]+", (query or "").lower()))
-
-        def _score(pair) -> int:
-            _s, t = pair
-            blob = f"{t.name} {getattr(t, 'description', '')}".lower()
-            return sum(1 for tok in qtoks if tok in blob)
-
-        forced = [p for p in pairs if p[0].name == "hackbot"]
-        rest = [p for p in pairs if p[0].name != "hackbot"]
-        rest.sort(key=lambda p: (-_score(p), p[1].name))
-        selected = (forced + rest)[:limit]
-        return [self._make_tool(s, t) for s, t in selected]
+                tools.append(self._make_tool(s, t))
+        return tools
 
     def _discover_cached(self, server: MCPServer) -> List[MCPTool]:
         now = time.monotonic()
