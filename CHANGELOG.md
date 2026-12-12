@@ -2,6 +2,17 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.2.0] — 2026-12-12
+
+### Execution Reliability (Long-Running Reliability Plan Phases 1–4)
+See `docs/long-running-reliability-plan.md`.
+
+- **Bound HITL scope authorization (Phase 1)**: `add_authorized_scope` tool asks the operator via `ask_user_question` with a single-use binding (request_id + target + run_id + nonce, 120s TTL) echoed by CLI/TUI transports; plain/replayed/expired answers rejected fail-closed. Forbidden/metadata/private/DNS-fail targets denied before any prompt. Approval registers the scope and syncs engagement (resume-safe). Per-session ask budget (3). Supervisor rule 15: call it instead of probing unscoped targets or investigating internals.
+- **Iteration slices (Phase 2)**: `max_iterations` becomes the slice size; the loop continues across slices to a per-turn ceiling (`SCOPEFORGE_MAX_ITERATIONS_PER_TURN`, default 200) executing pending tool calls instead of forced synthesis. Identical tool+args repeats warn at 3 and stop at 6 (loop guard). `checkpoint.slice` RunStore events per slice; loop stats (`iterations/slices/turn_ceiling/loop_guard_stopped`) merged into `token_usage`.
+- **Token-aware context (Phase 3)**: new `context_manager.py` — chars/4 estimation (tool calls counted), priority-ordered `fit_window` (system > objective > recent, pruned middle → capped digest), budget resolution from env/cfg (defaults 24000/4000, reserve output). Loop builds the initial prompt and re-fits above 75% instead of last-24-messages slicing + per-iteration LLM compaction.
+- **Checkpoint & recovery foundation (Phase 4)**: versioned v1 checkpoints in `run-state.json` (`checkpoints.py`; legacy/unknown-version loads fail soft to None). Completed side-effecting calls are recorded by content hash at slice boundaries and at supervisor completion; on resume, identical side-effecting calls are skipped (`[resume-skip]`) — never replayed. Engagement summary surfaces checkpoint status.
+- **Tests**: 31 new tests across Phases 1–4 (`test_scope_auth.py`, `test_iteration_slices.py`, `test_token_context.py`, `test_checkpoint_recovery.py`). Full suite: **286 Python + 38 TS green**.
+
 ## [1.1.3] — 2026-12-12
 
 ### Session Correctness: Loopback Dev Testing, Background Lifecycle, Search Honesty

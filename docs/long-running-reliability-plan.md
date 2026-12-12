@@ -84,6 +84,7 @@ without user re-prompting; compaction preserves objective + findings;
 interrupt/resume integration test passes (no repeated side effects).
 
 ### v1.2.1 — Context & performance
+   ✅ **Implemented** (`checkpoints.py` v1 schema in run-state; slice + supervisor-final writes; resume seed skips completed side-effecting calls by content hash. `tests/test_checkpoint_recovery.py`.)
 5. **Persistent task ledger**: `todo_write`/`todo_read` tools; append-only
    events (`TASK_CREATED`, `TASK_STEP_*`, `TASK_FINDING_RECORDED`,
    `CHECKPOINT_CREATED`, `TASK_PAUSED/RESUMED/COMPLETED`) projected to
