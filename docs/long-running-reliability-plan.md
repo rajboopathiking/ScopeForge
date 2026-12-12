@@ -68,6 +68,7 @@ projections/event streams on top of it (no competing database).
    (default 200, env `SCOPEFORGE_MAX_ITERATIONS`), continuation instead of
    forced synthesis while actionable; repeated-identical-tool-call detection
    (hash tool+args, warn/stop after N repeats); checkpoint before pause.
+   ✅ **Implemented** (slices continue to `SCOPEFORGE_MAX_ITERATIONS_PER_TURN` default 200; loop-guard warns at 3 / stops at 6 identical calls; `checkpoint.slice` RunStore events per slice; `tests/test_iteration_slices.py`).
 3. **Token-aware context**: window/compaction keyed on estimated tokens
    (reserve output tokens; priority: system/security > objective > scope >
    task ledger > findings > recent > tool outputs). Never compact away
