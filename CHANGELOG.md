@@ -2,6 +2,13 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.7] — 2026-12-12
+
+### Sandbox File-Size Limit + Discovery Loop Guard
+- **Sandbox `RLIMIT_FSIZE` raised 64 MiB → 2 GiB** (`sandbox.py`): the previous hard cap (soft == hard, so children could not raise it) truncated legitimate large files produced by `bash_cli`/`bash_background_run` subprocesses — e.g. Next.js's ~70 MB SWC `.node` binary during `npm install` failed with `EFBIG`/bus error inside ScopeForge while succeeding in a plain terminal (`run_0008`). The 2 GiB bound retains runaway-disk protection while letting package installs, models, and build artifacts complete.
+- **Loop guard stops identical discovery calls**: pure-discovery tools (`list_mcp_servers`, `list_skills`, `get_scope_status`, `hackbot_status`, incl. MCP-namespaced `*hackbot_status`) now stop at the 6th identical (tool + canonical args) call like mutating tools, instead of warn-only — `run_0008` burned 20M+ tokens re-listing MCP servers. Polling (`bash_background_status`) and read-after-write (`view_file`) remain warn-only.
+- **Tests**: 283 Python + 48 TypeScript green (new 70MB-write rlimit test, discovery-loop stop test).
+
 ## [1.4.6] — 2026-12-12
 
 ### ScopeGate Removed from Default Pipeline; Stop-Exact Checkpoints

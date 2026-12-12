@@ -1424,7 +1424,7 @@ wheels = [
 
 [[package]]
 name = "scopeforge"
-version = "1.4.6"
+version = "1.4.7"
 source = { editable = "services/engine" }
 dependencies = [
     { name = "anyio" },
