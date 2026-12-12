@@ -2,6 +2,15 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.4] — 2026-12-12
+
+### Minimal Long-Running Execution (Steps 1–4)
+Selective, minimal re-land of long-running reliability on the 1.4.3 stable line — no context-manager extraction, task ledger, detached processes, pause/resume, budgets, or scope-authorization changes.
+- **Iteration slices (`agents/graph.py`)**: `max_iterations` is now the slice size (default 25, unchanged at all call sites). The existing ReAct loop continues from the existing message state across slice boundaries instead of forcing synthesis, preserving pending tool observations, until a per-turn ceiling (default 200; `SCOPEFORGE_MAX_ITERATIONS_PER_TURN=25` restores legacy behavior exactly). Forced synthesis fires only at the ceiling. Return `token_usage` gains additive iteration/slice/ceiling stats.
+- **Loop guard (`agents/graph.py`)**: identical (tool + canonical-args) calls are counted per turn. A warning is injected once at the 3rd identical call; the 6th identical call to a `MUTATING_TOOLS` tool is blocked before execution and the turn stops with an explicit loop-guard response (`loop_guard_stopped` recorded). Read-only repeats (polling) only warn and never stop; distinct arguments never trigger.
+- **Minimal slice checkpoint (`agents/graph.py`, `session.py`)**: at each slice boundary one additive `slice_checkpoint` key (schema/iteration/slices/ceiling/executed tool calls) is written into `run-state.json` via the existing `RunStore.update_run`. Observational only — no replay or automatic side-effect recovery; write failures never break a turn. `restore_session_state` surfaces it (`None` for legacy runs) and the engagement summary shows a one-line last-checkpoint indicator after resume.
+- **Tests**: 11 new tests (`test_iteration_slices.py`, `test_loop_guard.py`, `test_slice_checkpoint.py`, `test_long_running_integration.py`) — 25-iteration legacy mode, 30/65-iteration continuation, loop-guard warn/stop/polling/distinct-args, checkpoint boundary/fail-soft/legacy-restore, and a 65-iteration single-turn integration run through `orchestrator.run()`. Suite: 275 Python + 48 TypeScript green.
+
 ## [1.4.3] — 2026-12-12
 
 ### Revert to v1.1.3 Codebase (Known-Good)
