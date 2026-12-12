@@ -82,8 +82,17 @@ async def test_identical_mutating_calls_warn_then_stop_at_sixth(monkeypatch):
         lambda n: '<tool_call>edit_file(target_content="a", replacement_content="b")</tool_call>'
     )
 
-    result = await _run(orch, model, tool)
+    stream_events: list[str] = []
+    from scopeforge_engine.agents.graph import _stream_callback_var
 
+    token = _stream_callback_var.set(lambda _agent, chunk: stream_events.append(chunk))
+    try:
+        result = await _run(orch, model, tool)
+    finally:
+        _stream_callback_var.reset(token)
+
+    # Blocked call still emits a tool_result event (audit trail completeness).
+    assert any('"tool_result"' in c and "was NOT executed" in c for c in stream_events)
     assert executed == ["b"] * 5  # 6th identical mutating call blocked, not executed
     assert model.max_warnings_seen >= 1  # warned at 3 before stopping
     assert "Stopped by loop guard" in str(result["messages"][-1].content)

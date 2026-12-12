@@ -14,9 +14,10 @@ from scopeforge_engine.agents.state import AgentState
 
 
 class ScriptedModel:
-    def __init__(self, tool_rounds: int):
+    def __init__(self, tool_rounds: int, call=None):
         self.tool_rounds = tool_rounds
         self.llm_calls = 0
+        self._call = call or (lambda n: f'<tool_call>dummy_step(n={n})</tool_call>')
 
     def bind_tools(self, tools):
         return self
@@ -24,7 +25,7 @@ class ScriptedModel:
     async def astream(self, messages):
         self.llm_calls += 1
         if self.llm_calls <= self.tool_rounds:
-            yield AIMessage(content=f'<tool_call>dummy_step(n={self.llm_calls})</tool_call>')
+            yield AIMessage(content=self._call(self.llm_calls))
         else:
             yield AIMessage(content="Done after all steps.")
 
@@ -85,11 +86,12 @@ async def test_slice_boundary_writes_checkpoint_to_runstore(tmp_path, monkeypatc
     stored = orch.run_store.get_run(run_id)
     checkpoint = stored["slice_checkpoint"]
     assert checkpoint["schema"] == 1
-    assert checkpoint["iteration"] == 10  # last boundary crossed (5, 10); turn ended at 12
+    # Turn-end write overwrites the last boundary (10) with the exact stop (12).
+    assert checkpoint["iteration"] == 12
     assert checkpoint["slices_completed"] == 2
     assert checkpoint["slice_size"] == 5
     assert checkpoint["ceiling"] == 200
-    assert checkpoint["executed_tool_calls"] == 10
+    assert checkpoint["executed_tool_calls"] == 12
     assert checkpoint["saved_at"]
 
 
@@ -133,3 +135,40 @@ def test_legacy_run_restores_without_checkpoint_and_summary_line(tmp_path):
     restored = orch.session.restore_session_state(run_id)
     assert restored["slice_checkpoint"]["iteration"] == 25
     assert "iteration 25/200" in orch._engagement_state_summary(state)
+
+
+@pytest.mark.asyncio
+async def test_loop_guard_stop_writes_stop_exact_checkpoint(tmp_path, monkeypatch):
+    """Loop-guard stop before any boundary still records the exact stop iteration."""
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[str] = []
+
+    def _edit(target_content: str = "", replacement_content: str = "", file_path: str = "x") -> str:
+        executed.append(replacement_content)
+        return "edited"
+
+    orch = MultiAgentSecOpsOrchestrator(store_root=tmp_path / "home")
+    orch.set_mode("live")
+    gate = orch.pipeline.get_middleware("ApprovalGateMiddleware")
+    if gate is not None:
+        gate.set_permission_mode("accept-edits")
+    tool = StructuredTool.from_function(func=_edit, name="edit_file", description="dummy edit")
+    run_id = orch.run_store.create_run(mode="live")["run_id"]
+    _wire_model(orch, ScriptedModel(
+        tool_rounds=99,
+        call=lambda n: '<tool_call>edit_file(target_content="a", replacement_content="b")</tool_call>',
+    ))
+
+    result = await orch._execute_react_agent_loop(
+        agent_name="supervisor",
+        system_prompt="You are supervisor.",
+        tools=[tool],
+        state=_state(run_id),
+        max_iterations=25,
+    )
+
+    assert executed == ["b"] * 5  # 6th identical mutating call blocked by loop guard
+    assert "Stopped by loop guard" in str(result["messages"][-1].content)
+    checkpoint = orch.run_store.get_run(run_id)["slice_checkpoint"]
+    assert checkpoint["iteration"] == 6  # exact stop, not a stale earlier boundary
+    assert checkpoint["slices_completed"] == 0

@@ -2145,6 +2145,28 @@ class MultiAgentSecOpsOrchestrator:
         tool_call_counts: Dict[Tuple[str, str], int] = {}
         loop_guard_stopped = False
 
+        def _write_slice_checkpoint(it: int) -> None:
+            # Observational only (Step 3 + stop-exact): records where the run
+            # stopped. Called at slice boundaries and once at loop exit.
+            # Fail-soft: a checkpoint must never break the turn.
+            if it <= 0:
+                return
+            _rid = state.get("run_id") or getattr(self.session, "run_id", None)
+            if not _rid:
+                return
+            try:
+                self.run_store.update_run(_rid, slice_checkpoint={
+                    "schema": 1,
+                    "saved_at": utcnow(),
+                    "iteration": it,
+                    "slices_completed": it // slice_size,
+                    "slice_size": slice_size,
+                    "ceiling": ceiling,
+                    "executed_tool_calls": sum(tool_call_counts.values()),
+                })
+            except Exception:
+                pass
+
         try:
             current_msgs = list(prompt_msgs)
             iteration = 0
@@ -2166,20 +2188,7 @@ class MultiAgentSecOpsOrchestrator:
                     )))
                     # Minimal slice checkpoint (Step 3): observational only —
                     # records where the run stopped. No replay/recovery.
-                    _cp_run_id = state.get("run_id") or getattr(self.session, "run_id", None)
-                    if _cp_run_id:
-                        try:
-                            self.run_store.update_run(_cp_run_id, slice_checkpoint={
-                                "schema": 1,
-                                "saved_at": utcnow(),
-                                "iteration": iteration,
-                                "slices_completed": iteration // slice_size,
-                                "slice_size": slice_size,
-                                "ceiling": ceiling,
-                                "executed_tool_calls": sum(tool_call_counts.values()),
-                            })
-                        except Exception:
-                            pass  # checkpoint must never break the turn
+                    _write_slice_checkpoint(iteration)
                 current_msgs = await self._compact_messages_with_llm(
                     chat_model,
                     current_msgs,
@@ -2494,6 +2503,8 @@ class MultiAgentSecOpsOrchestrator:
                             if _gidx == blocked_index else
                             "[Not executed: loop guard stopped this tool turn.]"
                         )
+                        if cb:
+                            cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": _gname, "result": _gcontent}))
                         current_msgs.append(ToolMessage(content=_gcontent, tool_call_id=_gid, name=_gname))
                     loop_guard_stopped = True
                     _bname = parsed_calls[blocked_index][0]
@@ -2922,6 +2933,10 @@ class MultiAgentSecOpsOrchestrator:
         else:
             response.content = clean_res
 
+        # Stop-exact checkpoint: covers loop-guard stops, ceiling exit, normal
+        # finish, and the exception path (boundary writes above still protect
+        # against kill -9 mid-turn, when this never runs).
+        _write_slice_checkpoint(iteration)
         response = self.pipeline.run_after_llm(response, {"agent": agent_name.capitalize()})
         return {
             "active_agent": agent_name.lower(),

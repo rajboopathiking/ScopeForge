@@ -61,5 +61,6 @@ async def test_long_task_completes_beyond_25_without_reprompting(tmp_path, monke
     assert usage["loop_guard_stopped"] == 0
 
     stored = orch.run_store.get_run(final_state["run_id"])
-    assert stored["slice_checkpoint"]["iteration"] == 50  # last crossed boundary (25, 50)
+    # Turn-end write records the exact stop (boundaries at 25/50 protect kill -9).
+    assert stored["slice_checkpoint"]["iteration"] == 65
     assert stored["slice_checkpoint"]["slices_completed"] == 2
