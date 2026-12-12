@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import html
 import json
+import os
 import re
 import shutil
 import uuid
@@ -884,6 +885,26 @@ def compact_chat_history(
         AIMessage(content="Understood. Previous context compacted into structured working summary."),
     ] + last_turn
     return compacted, summary_text
+
+
+def _resolve_turn_ceiling(slice_size: int) -> int:
+    """Per-turn iteration ceiling for slice continuation (Step 1).
+
+    ``max_iterations`` is the slice size; the loop continues across slices
+    until this ceiling. Default 200. Set
+    ``SCOPEFORGE_MAX_ITERATIONS_PER_TURN=25`` to restore the legacy
+    single-slice behavior exactly. Invalid/non-positive values fall back
+    to the slice size (legacy). The ceiling never drops below one slice.
+    """
+    raw = (os.environ.get("SCOPEFORGE_MAX_ITERATIONS_PER_TURN") or "").strip()
+    if not raw:
+        return max(slice_size, 200)
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return slice_size
+    return max(slice_size, parsed) if parsed > 0 else slice_size
+
 
 from pathlib import Path
 from ..a2a.bus import A2ABus
@@ -2062,7 +2083,15 @@ class MultiAgentSecOpsOrchestrator:
         max_iterations: int = 25,
         response_prefix: str = "",
     ) -> Dict[str, Any]:
-        """Runs the autonomous ReAct (Reasoning -> Action -> Observation -> Synthesis) agent loop."""
+        """Runs the autonomous ReAct (Reasoning -> Action -> Observation -> Synthesis) agent loop.
+
+        ``max_iterations`` is the slice size (default 25). When a slice ends
+        the loop continues from the existing message state — pending tool
+        observations are preserved — until the per-turn ceiling resolved by
+        ``_resolve_turn_ceiling`` (default 200; env
+        ``SCOPEFORGE_MAX_ITERATIONS_PER_TURN=25`` restores legacy behavior).
+        Forced synthesis runs only at the ceiling, as before.
+        """
         try:
             self._fork_snapshot = {
                 "messages": list(state.get("messages", []) or []),
@@ -2095,6 +2124,9 @@ class MultiAgentSecOpsOrchestrator:
         )
         cb = _stream_callback_var.get()
         total_usage = {"input_tokens": 0, "output_tokens": 0}
+        slice_size = max(1, int(max_iterations or 25))
+        ceiling = _resolve_turn_ceiling(slice_size)
+        iteration = 0
 
         try:
             current_msgs = list(prompt_msgs)
@@ -2103,7 +2135,18 @@ class MultiAgentSecOpsOrchestrator:
             response = AIMessage(content="")
             native_tools_supported = True
 
-            while iteration < max_iterations:
+            while iteration < ceiling:
+                if iteration > 0 and iteration % slice_size == 0:
+                    # Slice boundary: previous slice's tool calls already executed
+                    # (ToolMessages appended), so a system note here cannot split
+                    # an AIMessage(tool_calls)/ToolMessage pair. Continue the
+                    # original objective instead of forcing synthesis.
+                    current_msgs.append(SystemMessage(content=(
+                        f"[ScopeForge iteration slice complete: {iteration} iterations used "
+                        f"({iteration // slice_size} slice(s) of {slice_size}). "
+                        f"Continue the original objective from the observations above; "
+                        f"do not restart. Per-turn ceiling: {ceiling}.]"
+                    )))
                 current_msgs = await self._compact_messages_with_llm(
                     chat_model,
                     current_msgs,
@@ -2328,7 +2371,7 @@ class MultiAgentSecOpsOrchestrator:
                         not _goal_looks_conversational
                         and _task_needs_exec and _tool_msgs_so_far == 0
                         and (_claims_success or len(content_str) > 400)
-                        and forced_exec_retries < 4 and iteration < max_iterations - 1
+                        and forced_exec_retries < 4 and iteration < ceiling - 1
                     )
                     # ── Fabricated-completion guard (general operational goals) ───────────
                     # The goal is operational (port scan/nmap/recon/…), NO tool has run yet,
@@ -2340,7 +2383,7 @@ class MultiAgentSecOpsOrchestrator:
                         and _tool_msgs_so_far == 0
                         and _goal_is_op
                         and _claims_execution(content_str)
-                        and forced_exec_retries < 4 and iteration < max_iterations - 1
+                        and forced_exec_retries < 4 and iteration < ceiling - 1
                     )
                     if _is_planning_only or _is_hallucinated_exec or _is_fabricated_completion:
                         # Inject a continuation prompt to push from planning → acting
@@ -2432,7 +2475,8 @@ class MultiAgentSecOpsOrchestrator:
                 response = iter_resp
 
             # Synthesis safeguard for multi-step workflows or iteration limits
-            if (iteration >= max_iterations and getattr(response, "tool_calls", None)) or (
+            # (fires at the per-turn ceiling only; slice boundaries continue instead)
+            if (iteration >= ceiling and getattr(response, "tool_calls", None)) or (
                 not str(getattr(response, "content", "") or "").strip() and iteration > 0
             ):
                 synth_msgs = _compact_context(list(current_msgs), max_messages=16)
@@ -2812,7 +2856,15 @@ class MultiAgentSecOpsOrchestrator:
             "messages": [response],
             "user_preferences": state.get("user_preferences", ""),
             "rag_context": state.get("rag_context", ""),
-            "token_usage": total_usage,
+            # Additive stats; existing consumers read only input/output_tokens.
+            "token_usage": {
+                **total_usage,
+                "iterations": iteration,
+                "slice_size": slice_size,
+                "slices": (iteration + slice_size - 1) // slice_size if iteration > 0 else 0,
+                "ceiling": ceiling,
+                "ceiling_hit": 1 if iteration >= ceiling else 0,
+            },
         }
 
     def _build_graph(self):
