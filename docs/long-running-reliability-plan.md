@@ -73,6 +73,7 @@ projections/event streams on top of it (no competing database).
    (reserve output tokens; priority: system/security > objective > scope >
    task ledger > findings > recent > tool outputs). Never compact away
    security instructions or authorization state.
+   ✅ **Implemented** (`context_manager.py`: chars/4 estimation, priority fit with pinned objective + digest summary, env/cfg budget resolution; loop uses fit at entry + per-iteration above 75% threshold. `tests/test_token_context.py`.)
 4. **Checkpoint foundation**: `run-state.json` extended with
    `{checkpoint_version, iteration_count, tool_execution_ids, status}`;
    resume reconciles: completed tool calls (by id) are never replayed.
