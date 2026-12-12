@@ -11,8 +11,9 @@ Needs httpx (uv env); import lazily so bare interpreters keep working.
 from __future__ import annotations
 
 import time
+import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 try:
@@ -60,6 +61,41 @@ class ExecResult:
     evidence_id: str = ""
     requests_made: int = 0
     chain: list[dict] = field(default_factory=list)  # full hop record for evidence
+
+
+def _no_proxy_matches(host: str) -> bool:
+    import os
+
+    raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    h = (host or "").lower()
+    for entry in raw.split(","):
+        e = entry.strip().lower()
+        if not e:
+            continue
+        if e == "*":
+            return True
+        if ":" in e:  # strip optional port
+            e = e.rsplit(":", 1)[0]
+        if e.startswith("."):
+            if h == e[1:] or h.endswith(e):
+                return True
+        elif h == e or h.endswith("." + e):
+            return True
+    return False
+
+
+def proxy_for_host(host: str, scheme: str = "https") -> Optional[str]:
+    """Env proxy for a host (HTTPS_PROXY/http_proxy), honoring NO_PROXY.
+
+    Returns None when no proxy is configured or the host is bypass-listed.
+    """
+    if not host or _no_proxy_matches(host):
+        return None
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return None
+    return proxies.get(scheme) or proxies.get("http") or None
 
 
 def _make_pinned_client(
@@ -140,9 +176,17 @@ class Egress:
     async def _client_for(self, pinned_ips: dict[str, list[str]] | None = None):
         if self.client is not None:
             return self.client, False
-        if pinned_ips:
-            return _make_pinned_client(pinned_ips, verify_tls=self.verify_tls), True
         httpx = __import__("httpx")
+        if pinned_ips:
+            # Proxied hosts: the proxy resolves DNS remotely, so IP pinning is
+            # inapplicable (policy.decide already validated scope + addresses
+            # pre-flight). Direct hosts keep strict pinning.
+            _hosts = list(pinned_ips.keys())
+            _proxy = proxy_for_host(_hosts[0]) if _hosts else None
+            if _proxy:
+                return httpx.AsyncClient(
+                    proxy=_proxy, timeout=REQUEST_TIMEOUT_S, verify=self.verify_tls), True
+            return _make_pinned_client(pinned_ips, verify_tls=self.verify_tls), True
         return httpx.AsyncClient(timeout=REQUEST_TIMEOUT_S, verify=self.verify_tls), True
 
     def _cookie_header(self, origin: str) -> str:

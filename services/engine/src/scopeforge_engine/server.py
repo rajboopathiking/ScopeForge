@@ -1205,7 +1205,8 @@ class Engine:
             if method == "mcp.add":
                 return reg.add_server(
                     str(params.get("name", "")), str(params.get("command", "")),
-                    version=str(params.get("version", "")), hash=str(params.get("hash", "")))
+                    version=str(params.get("version", "")), hash=str(params.get("hash", "")),
+                    auth_env=str(params.get("auth_env", "") or ""))
             if method == "mcp.list":
                 return {"servers": reg.list_servers()}
             if method == "mcp.enable":

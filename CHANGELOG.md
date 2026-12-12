@@ -2,6 +2,17 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.1.0] — 2026-12-12
+
+### Essential Gaps Closed (E1–E7)
+- **AskUserQuestion (`sec_tools/code_tools.py`, CLI/TUI)**: agents can ask the operator structured questions (numbered options or free text) via `ask_user_question`, wired through `SecurityRuntimeContext.question_callback` — terminal panel + Textual `QuestionModal` transports, graceful unanswered result with no channel. Available to supervisor, specialists, and subagents.
+- **Skill invocation controls (`skills/models.py`, `skills/manager.py`, `agents/graph.py`)**: frontmatter `allowed-tools` (union enforced per-turn in supervisor/dev/specialists/subagents; `ask_user_question` always exempt), `disable-model-invocation` (never auto-matched, explicit activation only), and `context: fork` isolated skills executed via the new `run_isolated_skill` tool in a fresh context with only their instructions + allowed tools. Fork skills are summarized in-prompt, never injected directly.
+- **Agent self-service mode + messaging (`agents/graph.py`)**: `set_execution_mode` tool lets the model switch ScopeGate mode itself (validated, RunStore-synced); specialists (recon/audit/exploit + subagent roles) gained sender-bound `send_a2a_message`.
+- **MCP session refactor + depth (`mcp.py`, `mcp_bridge.py`, `server.py`)**: single dispatcher reader thread replaces competing per-request readers (responses routed by id, notifications captured, EOF fails pending); `roots/list` answered with the workspace root; undeclared sampling declined honestly (`-32601`). HTTP MCP gains `auth_env` Bearer tokens (registry-persisted env *name*, never the secret; RPC `mcp.add` accepts `auth_env`).
+- **Proxy support (`egress.py`)**: `proxy_for_host()` honors `HTTP(S)_PROXY`/`NO_PROXY`; proxied egress hosts route via the proxy (policy scope/address checks still pre-flight; DNS pinning is inapplicable through a proxy), direct hosts keep pinning. LLM clients were already proxy-aware via httpx defaults.
+- **Distribution hygiene**: `publish.yml` now also creates the GitHub Release on tag pushes (`--generate-notes`); CI runs the full matrix on **Python 3.10–3.13 × {ubuntu, macos, windows}**; `scopeforge completion bash|zsh|fish` prints shell completions; CLI banner shows a once-daily cached PyPI upgrade notice.
+- **Tests**: 14 new offline tests (`tests/test_1_1.py`) — question callback paths, skill frontmatter/matching/restriction filtering, isolated-skill registration, mode tool, specialist A2A, classifier env wiring, MCP roots round-trip against a stub server, `auth_env` header/registry, proxy selection, completions, version-notice cache. Full suite: **244 Python + 38 TS unit green** (local + CI), `tsc` and protocol drift check clean.
+
 ## [1.0.0] — 2026-12-12
 
 ### Stable Release: Full Claude Code Parity Sprint

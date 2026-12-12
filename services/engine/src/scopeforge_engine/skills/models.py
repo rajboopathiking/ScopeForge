@@ -20,6 +20,13 @@ class Skill(BaseModel):
     instructions: str = ""
     path: Optional[str] = None
     enabled: bool = True
+    # Invocation controls (Claude Code-style frontmatter):
+    # allowed-tools: restrict this skill's turn to these tools (union if several).
+    allowed_tools: List[str] = Field(default_factory=list)
+    # disable-model-invocation: never auto-matched; only explicit activation invokes it.
+    disable_model_invocation: bool = False
+    # context: fork — skill is meant to run isolated via run_isolated_skill.
+    context_isolation: str = ""
 
     @classmethod
     def from_skill_file(cls, file_path: Path) -> Optional[Skill]:
@@ -36,6 +43,9 @@ class Skill(BaseModel):
         instructions = content.strip()
 
         frontmatter_match = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", content, re.DOTALL)
+        allowed_tools: List[str] = []
+        disable_invocation = False
+        context_isolation = ""
         if frontmatter_match:
             raw_yaml, body = frontmatter_match.groups()
             instructions = body.strip()
@@ -50,6 +60,15 @@ class Skill(BaseModel):
                     triggers = [str(t).strip() for t in raw_triggers if t]
                 author = meta.get("author", "ScopeForge")
                 version = str(meta.get("version", "1.0.0"))
+                raw_allowed = meta.get("allowed-tools", meta.get("allowed_tools", []))
+                if isinstance(raw_allowed, str):
+                    allowed_tools = [t.strip() for t in re.split(r"[,\s]+", raw_allowed) if t.strip()]
+                elif isinstance(raw_allowed, list):
+                    allowed_tools = [str(t).strip() for t in raw_allowed if str(t).strip()]
+                disable_invocation = bool(
+                    meta.get("disable-model-invocation", meta.get("disable_model_invocation", False)))
+                ctx_val = str(meta.get("context", meta.get("isolation", "")) or "").strip().lower()
+                context_isolation = "fork" if ctx_val in ("fork", "isolated") else ""
             except Exception:
                 pass
         else:
@@ -80,6 +99,9 @@ class Skill(BaseModel):
             version=version,
             instructions=instructions,
             path=str(file_path),
+            allowed_tools=allowed_tools,
+            disable_model_invocation=disable_invocation,
+            context_isolation=context_isolation,
         )
 
     def to_markdown(self) -> str:
@@ -91,5 +113,11 @@ class Skill(BaseModel):
             "author": self.author,
             "version": self.version,
         }
+        if self.allowed_tools:
+            meta["allowed-tools"] = list(self.allowed_tools)
+        if self.disable_model_invocation:
+            meta["disable-model-invocation"] = True
+        if self.context_isolation:
+            meta["context"] = self.context_isolation
         yaml_front = yaml.safe_dump(meta, sort_keys=False)
         return f"---\n{yaml_front}---\n\n{self.instructions}\n"

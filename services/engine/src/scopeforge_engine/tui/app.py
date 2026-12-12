@@ -26,6 +26,7 @@ from ..store import resolve_home
 from ..wiki.store import SecWiki
 from .clipboard import copy_to_system_clipboard, paste_from_system_clipboard
 from .screens.approval_screen import ApprovalModal
+from .screens.question_screen import QuestionModal
 from .screens.help_screen import HelpModal
 from .screens.model_screen import ModelPickerModal
 from .screens.wiki_screen import WikiModal
@@ -107,6 +108,7 @@ class ScopeForgeTUIApp(App):
             store_root=self.store_root,
             session=self.session,
         )
+        self.orchestrator.question_callback = self._tui_question_callback
 
         self.chat_history: List[Any] = []
         self.session_findings: List[Dict[str, Any]] = []
@@ -1373,6 +1375,29 @@ class ScopeForgeTUIApp(App):
             return False
         done.wait(timeout=300.0)
         return decision_box[0]
+
+    def _tui_question_callback(self, payload: Any) -> str:
+        """Blocking thread-safe AskUserQuestion dialog (mirrors approval bridge)."""
+        if not self.is_running:
+            return ""
+        if threading.get_ident() == getattr(self, "_thread_id", None):
+            return ""
+        done = threading.Event()
+        answer_box = [""]
+
+        def _prompt_modal() -> None:
+            def _on_dismiss(result: Any) -> None:
+                answer_box[0] = str(result or "")
+                done.set()
+
+            self.push_screen(QuestionModal(payload if isinstance(payload, dict) else {}), _on_dismiss)
+
+        try:
+            self.call_from_thread(_prompt_modal)
+        except Exception:
+            return ""
+        done.wait(timeout=300.0)
+        return answer_box[0]
 
     def action_show_help(self):
         self.push_screen(HelpModal())

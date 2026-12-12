@@ -25,8 +25,8 @@ Not Claude features — features ScopeForge advertises but didn't deliver. Fix f
 | 4 | **Worktree isolation** per subagent/session | Absent (grep: zero); parallel agents share one workspace | ★★★★☆ | M | **Implemented in 1.0.0** |
 | 5 | **Background bash + Monitor** for long-running commands | `bash_cli` foreground only; hackbot scheduler covers its own tasks | ★★★★☆ | S–M | **Implemented in 1.0.0** |
 | 6 | **MCP depth**: resources, prompts, long-running tasks, `list_changed`, elicitation, sampling | Client implements `tools/list` + `tools/call` only (`mcp.py`) | ★★★★☆ | M–L | **Implemented in 1.0.0** |
-| 7 | **AskUserQuestion** structured multi-choice tool | Approval modal = approve/deny + scoped rule only | ★★★☆☆ | S | Open |
-| 8 | **Skill invocation modes**: isolated-context skills, `allowed-tools` frontmatter | Prompt injection into supervisor only; no restrictions/fork | ★★★☆☆ | S–M | Open |
+| 7 | **AskUserQuestion** structured multi-choice tool | Approval modal = approve/deny + scoped rule only | ★★★☆☆ | S | **Implemented in 1.1.0** |
+| 8 | **Skill invocation modes**: isolated-context skills, `allowed-tools` frontmatter | Prompt injection into supervisor only; no restrictions/fork | ★★★☆☆ | S–M | **Implemented in 1.1.0** |
 | 9 | **Artifacts**: interactive HTML session output page | Zip bundle export exists (`exporter.py`); no interactive page | ★★★☆☆ | S–M | Open |
 | 10 | **Fork-context subagents / session fork** | Fresh-context subagents; `/compact` summaries are the only bridge | ★★★☆☆ | S–M | Open |
 | 11 | **Plugins/marketplace**: unified bundle (skills+hooks+agents+MCP, namespaced) | Pieces exist separately; no unified manifest | ★★★☆☆ | M | Open (hooks in 0.1.33 are a prerequisite) |
@@ -49,3 +49,7 @@ ergonomics, not security depth.
 
 Tier 0 fixes → hooks (#1) → classifier auto (#2) → rewind (#3) → worktrees (#4) →
 background/Monitor (#5): closes the autonomy-trust loop (act alone, safely, roll back).
+
+**1.1.0 essential pack (done):** AskUserQuestion (#7), skill invocation controls (#8),
+LLM-callable mode switch + specialist A2A messaging, MCP remote auth + roots,
+proxy support, GitHub Release on tag, CI Python matrix, shell completions, update notice.

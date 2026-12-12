@@ -5,7 +5,7 @@ import contextvars
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from ..evidence import EvidenceVault
 from ..policy import ApprovalLedger, BudgetTracker, CapabilityMint, Policy
@@ -28,6 +28,9 @@ class SecurityRuntimeContext:
     actor_sessions: Dict[str, Dict[str, Dict[str, str]]] = field(default_factory=dict)
     read_snapshots: Dict[str, Any] = field(default_factory=dict)
     enforce_read_before_edit: bool = False
+    # AskUserQuestion transport: callable({"question": str, "options": [...]}) -> answer str/dict.
+    # None = no interactive user channel (tool returns a graceful unanswered result).
+    question_callback: Optional[Callable[[Dict[str, Any]], Any]] = None
 
     def record_file_read(self, path: Path, content_bytes: Optional[bytes] = None) -> None:
         """Snapshot mtime and SHA-256 digest after a successful file read or write."""

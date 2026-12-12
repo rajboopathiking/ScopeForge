@@ -165,6 +165,9 @@ class SkillManager:
         q_lower = query.lower()
         scored: List[tuple[int, Skill]] = []
         for s in self.skills.values():
+            # disable-model-invocation: only explicit operator activation counts.
+            if getattr(s, "disable_model_invocation", False) and s.name not in self.active_skills:
+                continue
             score = 0
             if s.name.lower() in q_lower:
                 score += 10
@@ -178,6 +181,27 @@ class SkillManager:
                 scored.append((score, s))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [s for _, s in scored[:3]]
+
+    def matched_skills(self, query: str) -> List[Skill]:
+        """Skills that would be injected for this query (auto-match + active)."""
+        matched = self.auto_match_skills(query) if query else []
+        for name in self.active_skills:
+            s = self.skills.get(name)
+            if s is not None and s not in matched:
+                matched.append(s)
+        return matched
+
+    @staticmethod
+    def allowed_tool_union(skills: List[Skill]) -> Optional[set]:
+        """Union of allowed_tools across restricted skills; None = unrestricted."""
+        union: set = set()
+        restricted = False
+        for s in skills:
+            tools = getattr(s, "allowed_tools", []) or []
+            if tools:
+                restricted = True
+                union.update(tools)
+        return union if restricted else None
 
     def install_skill_from_repo(self, repo_url: str) -> tuple[bool, str, List[str]]:
         """Clone a git repository and install all skills found within it into ScopeForge."""
@@ -252,7 +276,20 @@ class SkillManager:
 
         blocks = []
         for s in matched:
-            blocks.append(f"#### Active Skill: [{s.name}]\n{s.description}\n\n{s.instructions}")
+            if getattr(s, "context_isolation", "") == "fork":
+                blocks.append(
+                    f"#### Isolated Skill Available: [{s.name}]\n{s.description}\n"
+                    f"Run it in isolation via run_isolated_skill(skill_name=\"{s.name}\", task=\"...\"); "
+                    "do NOT follow its instructions in this conversation."
+                )
+                continue
+            block = f"#### Active Skill: [{s.name}]\n{s.description}\n\n{s.instructions}"
+            if getattr(s, "allowed_tools", None):
+                block += (
+                    "\n\n[Skill tool restriction: while this skill is active you may only use "
+                    f"these tools: {', '.join(s.allowed_tools)} (plus ask_user_question).]"
+                )
+            blocks.append(block)
 
         return "\n\n### Activated Specialized Skills:\n" + "\n\n---\n\n".join(blocks)
 

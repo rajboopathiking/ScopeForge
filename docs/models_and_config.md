@@ -226,3 +226,15 @@ Show overall mission status:
 ```text
 /status
 ```
+
+## Environment Variables
+
+| Variable | Effect |
+|---|---|
+| `OPENCODE_API_KEY` | OpenCode Go/Zen key (inherited automatically for `opencode.ai` bases) |
+| `SCOPEFORGE_AUTO_CLASSIFIER=1` | Enable the LLM classifier for `--permission-mode auto` (hard gates still require a human) |
+| `SCOPEFORGE_CLASSIFIER_MODEL=<id>` | Dedicated classifier model (defaults to the active provider's model) |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | Egress + LLM proxying (httpx standards; proxied egress hosts skip DNS pinning — policy scope/IP checks still run pre-flight) |
+| `SCOPEFORGE_HACKBOT_STATE` | Override hackbot MCP state file path |
+
+Shell completions: `scopeforge completion bash|zsh|fish` (prints a script to source/install). The CLI banner checks PyPI once daily (cached in `~/.scopeforge/last_update_check.json`) and shows an upgrade notice when a newer release exists.

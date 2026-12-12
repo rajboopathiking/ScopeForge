@@ -399,6 +399,7 @@ class ScopeForgeCLI:
             store_root=self.store_root,
             session=self.session_mgr,
         )
+        self.orchestrator.question_callback = self._terminal_question_callback
 
         # Optional --resume or --run hydration from durable RunStore
         resume_target = resume if resume else run_id
@@ -536,6 +537,29 @@ class ScopeForgeCLI:
             self.console.print("\n[dim red]Action rejected by operator.[/dim red]")
             return False
 
+    def _terminal_question_callback(self, payload: Dict[str, Any]) -> str:
+        """Inline AskUserQuestion prompt: numbered options or free text."""
+        question = str(payload.get("question", ""))
+        options = payload.get("options") or []
+        self.console.print()
+        body = f"[bold]{rich_escape(question)}[/]"
+        if options:
+            for i, o in enumerate(options):
+                desc = f" [dim]— {rich_escape(str(o.get('description', '')))}[/]" if o.get("description") else ""
+                body += f"\n  [cyan]{i + 1}.[/] {rich_escape(str(o.get('label', '')))}{desc}"
+        self.console.print(Panel(body, title="[bold cyan]❓ Question for operator[/]",
+                                 border_style="cyan", box=ROUNDED))
+        try:
+            if options:
+                choice = input(f"Choose 1-{len(options)} or type your own answer > ").strip()
+                if choice.isdigit() and 1 <= int(choice) <= len(options):
+                    return str(options[int(choice) - 1].get("label", choice))
+                return choice
+            return input("Answer > ").strip()
+        except (KeyboardInterrupt, EOFError):
+            self.console.print("\n[dim]Question dismissed.[/dim]")
+            return ""
+
     @staticmethod
     def _prompt_box_width() -> int:
         cols = shutil.get_terminal_size((80, 20)).columns
@@ -576,6 +600,7 @@ class ScopeForgeCLI:
             else "[dim](new RunStore run on first turn · use --resume to restore)[/]"
         )
 
+        _update_notice = _latest_release_notice()
         banner_content = (
             f"[bold bright_cyan]⚡ ScopeForge[/bold bright_cyan] [bold white]v{__version__}[/] "
             f"[dim]· Autonomous Agent Harness & Coding Assistant[/dim]\n\n"
@@ -584,8 +609,9 @@ class ScopeForgeCLI:
             f"[bold]Scope:[/]    {scope_display}\n"
             f"[bold]Run:[/]      {run_display}\n"
             f"[bold]Dir:[/]      [dim]{cwd_str}[/]\n"
-            f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_enabled}/{mcp_count} MCP servers enabled · SQLite FTS5 RAG online[/dim]\n\n"
-            f"[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to cycle · [bold white]/model[/] to switch LLM[/dim]"
+            f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_enabled}/{mcp_count} MCP servers enabled · SQLite FTS5 RAG online[/dim]\n"
+            + (f"[yellow]⬆ {_update_notice}[/yellow]\n" if _update_notice else "")
+            + f"\n[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to cycle · [bold white]/model[/] to switch LLM[/dim]"
         )
 
         self.console.print()
@@ -1815,8 +1841,95 @@ class ScopeForgeCLI:
                 break
 
 
+def _completion_commands() -> List[str]:
+    cmds = []
+    for name, _desc in ScopeForgeSlashCompleter.COMMANDS:
+        first = name.split()[0]
+        if first not in cmds:
+            cmds.append(first)
+    return cmds
+
+
+def _completion_script(shell: str) -> str:
+    """Print shell completion for scopeforge/sf/agi (bash/zsh/fish)."""
+    words = " ".join(_completion_commands())
+    flags = "--mode --scope --resume --run --permission-mode --auto-approve --help --version"
+    if shell == "zsh":
+        return (
+            "#compdef scopeforge sf agi\n_scopeforge() {\n"
+            "  local -a cmds\n"
+            f"  cmds=({words})\n"
+            "  _arguments '1:command:($cmds)' '*::arg:->args'\n"
+            f"  case $state in args) _values 'flags' {flags} ;; esac\n"
+            "}\n_scopeforge \"$@\"\n"
+        )
+    if shell == "fish":
+        lines = [f"complete -c {prog} -s h -l help -d 'Show help'" for prog in ("scopeforge", "sf", "agi")]
+        for c in _completion_commands():
+            lines.append(f"complete -c scopeforge -n '__fish_use_subcommand' -a '{c}'")
+        return "\n".join(lines) + "\n"
+    return (
+        "_scopeforge() {\n"
+        "  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+        f"  local cmds=\"{words}\"\n"
+        f"  local flags=\"{flags}\"\n"
+        "  COMPREPLY=( $(compgen -W \"$cmds $flags\" -- \"$cur\") )\n"
+        "}\ncomplete -F _scopeforge scopeforge sf agi\n"
+    )
+
+
+def _latest_release_notice() -> str:
+    """Once-daily cached PyPI latest-version check for the banner (fail-silent)."""
+    try:
+        from .store import resolve_home
+
+        cache = resolve_home() / "last_update_check.json"
+        data: Dict[str, Any] = {}
+        try:
+            if cache.exists():
+                data = json.loads(cache.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        now = time.time()
+        if now - float(data.get("ts", 0) or 0) > 86400 or not data.get("version"):
+            import urllib.request
+
+            ctx = None
+            try:
+                import ssl
+
+                import certifi
+
+                ctx = ssl.create_default_context(cafile=certifi.where())
+            except Exception:
+                ctx = None
+            with urllib.request.urlopen(
+                    "https://pypi.org/pypi/scopeforge/json", timeout=1.5, context=ctx) as resp:
+                latest = str(json.load(resp).get("info", {}).get("version", "") or "")
+            data = {"ts": now, "version": latest}
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(data), encoding="utf-8")
+            except OSError:
+                pass
+        latest = str(data.get("version", "") or "")
+
+        def _vt(v: str):
+            return tuple(int(x) for x in v.split(".") if x.isdigit())
+
+        if latest and _vt(latest) > _vt(__version__):
+            return f"Update available: v{latest} — run: pipx upgrade scopeforge"
+    except Exception:
+        return ""
+    return ""
+
+
 def main():
     """Main CLI entrypoint for scopeforge / sf / agi."""
+    _argv = sys.argv[1:]
+    if _argv and _argv[0] == "completion":
+        print(_completion_script(_argv[1] if len(_argv) > 1 else "bash"))
+        return
     parser = argparse.ArgumentParser(
         prog="scopeforge",
         description="ScopeForge — Commercial-Grade Cybersecurity Multi-Agent Harness & Interactive CLI",

@@ -36,6 +36,8 @@ class MCPServer:
     # Provenance
     version: str = ""
     hash: str = ""
+    # HTTP transports only: env var holding a Bearer token (never stored).
+    auth_env: str = ""
 
 
 @dataclass
@@ -76,13 +78,15 @@ class MCPRegistry:
                 "command": cfg.get("command", ""),
                 "enabled": bool(cfg.get("enabled")),
                 "allowed_tools": list(cfg.get("allowed_tools", [])),
+                "auth_env": cfg.get("auth_env", ""),
                 "version": cfg.get("version", ""),
                 "hash": cfg.get("hash", ""),
             }
             for name, cfg in data.get("servers", {}).items()
         ]
 
-    def add_server(self, name: str, command: str, *, version: str = "", hash: str = "") -> dict:
+    def add_server(self, name: str, command: str, *, version: str = "", hash: str = "",
+                   auth_env: str = "") -> dict:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
             raise ValueError(f"server name must match [A-Za-z0-9_-]+, got {name!r}")
         if not command.strip():
@@ -97,6 +101,7 @@ class MCPRegistry:
             "allowed_tools": [],
             "version": version,
             "hash": hash,
+            "auth_env": auth_env,
         }
         self._save(data)
         return {"name": name, "enabled": False, "command": command}
@@ -142,6 +147,7 @@ class MCPRegistry:
                         allowed_tools=tuple(cfg.get("allowed_tools", ())),
                         version=cfg.get("version", ""),
                         hash=cfg.get("hash", ""),
+                        auth_env=str(cfg.get("auth_env", "") or ""),
                     )
                 )
         return out
@@ -159,6 +165,11 @@ class _PersistentStdioSession:
         self.notifications: list[dict] = []
         self._next_id = 1
         self._initialized = False
+        # Single-dispatcher reader: id -> (Event, box) for in-flight requests.
+        self._pending: dict = {}
+        self._pending_lock = threading.Lock()
+        self._reader_thread: threading.Thread | None = None
+        self._workspace = Path.cwd()
 
     def _ensure_started(self, timeout_s: float = 20.0) -> None:
         if self._proc is not None and self._proc.poll() is None and self._initialized:
@@ -179,18 +190,23 @@ class _PersistentStdioSession:
             bufsize=1,
             env=env,
         )
+        self._workspace = Path.cwd()
+        self._reader_thread = threading.Thread(
+            target=self._reader_loop, daemon=True, name="sf-mcp-reader")
+        self._reader_thread.start()
         init_req = {
             "jsonrpc": "2.0",
             "id": 0,
             "method": "initialize",
             "params": {
                 "protocolVersion": "2024-11-05",
-                "capabilities": {},
+                "capabilities": {"roots": {"listChanged": True}},
                 "clientInfo": {"name": "scopeforge", "version": "0.1.0"},
             },
         }
+        _ev, _box = self._register_pending(0)
         self._write_msg(init_req)
-        self._read_until_id(0, timeout_s=timeout_s)
+        self._wait_pending(0, _ev, _box, timeout_s)
         self._write_msg({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self._initialized = True
 
@@ -199,43 +215,87 @@ class _PersistentStdioSession:
         self._proc.stdin.write(json.dumps(payload) + "\n")
         self._proc.stdin.flush()
 
-    def _read_until_id(self, expected_id: int, timeout_s: float) -> dict:
-        assert self._proc is not None and self._proc.stdout is not None
-        deadline = time.monotonic() + timeout_s
-        out_q: list[dict] = []
+    # -- single-dispatcher reader ---------------------------------------
+    def _register_pending(self, req_id):
+        ev = threading.Event()
+        box: dict = {}
+        with self._pending_lock:
+            self._pending[req_id] = (ev, box)
+        return ev, box
 
-        def _reader() -> None:
-            assert self._proc is not None and self._proc.stdout is not None
-            while True:
-                line = self._proc.stdout.readline()
-                if not line:
-                    return
-                s = line.strip()
-                if not s or not s.startswith("{"):
-                    continue
-                try:
-                    msg = json.loads(s)
-                except Exception:
-                    continue
-                if "method" in msg and str(msg.get("method", "")).startswith("notifications/"):
-                    self.notifications.append(msg)
-                    if len(self.notifications) > 50:
-                        del self.notifications[:-50]
-                    continue
-                if msg.get("id") == expected_id:
-                    out_q.append(msg)
-                    return
-
-        while time.monotonic() < deadline:
-            t = threading.Thread(target=_reader, daemon=True)
-            t.start()
-            t.join(timeout=max(0.05, deadline - time.monotonic()))
-            if out_q:
-                return out_q[0]
-            if self._proc.poll() is not None:
+    def _wait_pending(self, req_id, ev, box, timeout_s: float) -> dict:
+        if not ev.wait(timeout=max(0.05, timeout_s)):
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
+            if self._proc is not None and self._proc.poll() is not None:
                 raise RuntimeError("MCP stdio server exited before responding")
             raise TimeoutError(f"MCP stdio server timed out after {timeout_s}s")
-        raise TimeoutError(f"MCP stdio server timed out after {timeout_s}s")
+        if box.get("fatal"):
+            raise RuntimeError(str(box["fatal"]))
+        return box["response"]
+
+    def _handle_server_request(self, msg: dict) -> None:
+        """Answer server→client requests we support (roots); decline the rest honestly."""
+        method = str(msg.get("method", ""))
+        mid = msg.get("id")
+        if method == "roots/list":
+            resp = {"jsonrpc": "2.0", "id": mid,
+                    "result": {"roots": [{"uri": self._workspace.resolve().as_uri(),
+                                           "name": "workspace"}]}}
+        elif method == "sampling/createMessage":
+            resp = {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32601,
+                              "message": "sampling not supported by ScopeForge client"}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": mid,
+                    "error": {"code": -32601, "message": f"method not supported: {method}"}}
+        try:
+            self._write_msg(resp)
+        except Exception:
+            pass
+
+    def _reader_loop(self) -> None:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
+            return
+        while True:
+            try:
+                line = proc.stdout.readline()
+            except Exception:
+                break
+            if not line:
+                break
+            s = line.strip()
+            if not s or not s.startswith("{"):
+                continue
+            try:
+                msg = json.loads(s)
+            except Exception:
+                continue
+            method = str(msg.get("method", ""))
+            mid = msg.get("id")
+            if method.startswith("notifications/"):
+                self.notifications.append(msg)
+                if len(self.notifications) > 50:
+                    del self.notifications[:-50]
+                continue
+            if method and mid is not None:
+                self._handle_server_request(msg)
+                continue
+            if mid is not None:
+                with self._pending_lock:
+                    slot = self._pending.pop(mid, None)
+                if slot is not None:
+                    ev, box = slot
+                    box["response"] = msg
+                    ev.set()
+        # EOF: fail everything still pending.
+        with self._pending_lock:
+            pending = list(self._pending.values())
+            self._pending.clear()
+        for ev, box in pending:
+            box.setdefault("fatal", "MCP stdio server exited")
+            ev.set()
 
     def request(self, method: str, params: dict, timeout_s: float = 20.0) -> dict:
         with self._lock:
@@ -243,8 +303,9 @@ class _PersistentStdioSession:
             req_id = self._next_id
             self._next_id += 1
             try:
+                ev, box = self._register_pending(req_id)
                 self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
-                return self._read_until_id(req_id, timeout_s=timeout_s)
+                return self._wait_pending(req_id, ev, box, timeout_s)
             except Exception:
                 self.close()
                 raise
@@ -380,7 +441,7 @@ class MCPClient:
                 argv = self._split_command(server.command)
                 init = {
                     "jsonrpc": "2.0", "id": 0, "method": "initialize",
-                    "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "scopeforge", "version": "0.1.0"}},
+                    "params": {"protocolVersion": "2024-11-05", "capabilities": {"roots": {"listChanged": True}}, "clientInfo": {"name": "scopeforge", "version": "0.1.0"}},
                 }
                 notified = {"jsonrpc": "2.0", "method": "notifications/initialized"}
                 lst = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -439,7 +500,7 @@ class MCPClient:
             argv = self._split_command(server.command)
             init = {
                 "jsonrpc": "2.0", "id": 0, "method": "initialize",
-                "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "scopeforge", "version": "0.1.0"}},
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {"roots": {"listChanged": True}}, "clientInfo": {"name": "scopeforge", "version": "0.1.0"}},
             }
             notified = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments or {}}}
@@ -497,12 +558,22 @@ class MCPClient:
         sess.notifications.clear()
         return out
 
+    @staticmethod
+    def _http_headers(server: MCPServer) -> dict:
+        """Bearer auth header from the server's configured env var (never stored)."""
+        env_name = getattr(server, "auth_env", "") or ""
+        if env_name:
+            value = os.environ.get(env_name, "")
+            if value:
+                return {"Authorization": f"Bearer {value}"}
+        return {}
+
     async def _call_tool_http(self, server: MCPServer, tool_name: str, arguments: dict) -> dict:
         import httpx
 
         payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}}
         async with httpx.AsyncClient(timeout=30, verify=True) as client:
-            resp = await client.post(server.command, json=payload)
+            resp = await client.post(server.command, json=payload, headers=self._http_headers(server))
             resp.raise_for_status()
             data = resp.json()
         if isinstance(data, dict) and data.get("error"):
@@ -520,7 +591,7 @@ class MCPClient:
         payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
         try:
             async with httpx.AsyncClient(timeout=10, verify=True) as client:
-                resp = await client.post(server.command, json=payload)
+                resp = await client.post(server.command, json=payload, headers=self._http_headers(server))
                 resp.raise_for_status()
                 data = resp.json()
         except Exception:

@@ -905,6 +905,7 @@ from ..sec_tools import (
     ALL_CYBER_TOOLS,
     ALL_SUITE_TOOLS,
     append_file,
+    ask_user_question,
     bash_cli,
     bash_security_exec,
     capture_screenshot,
@@ -990,6 +991,8 @@ class MultiAgentSecOpsOrchestrator:
         self.hook_entries = load_hooks(Path.cwd())
         self._hook_session_context = ""
         self._hooks_started = False
+        # AskUserQuestion transport (set by CLI/TUI; None = no user channel).
+        self.question_callback = None
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
         self.mint = CapabilityMint()
         _classifier = self._build_auto_classifier()
@@ -1176,6 +1179,68 @@ class MultiAgentSecOpsOrchestrator:
 
         return _classify
 
+    def _send_a2a_message_impl(self, recipient: str, intent: str, message: str,
+                               sender: str = "Supervisor") -> str:
+        """Bus send shared by supervisor + specialist A2A tools."""
+        clean_intent = A2AIntent.TASK_DELEGATION
+        try:
+            for member in A2AIntent:
+                if member.value.lower() == intent.lower() or member.name.lower() == intent.lower():
+                    clean_intent = member
+                    break
+        except Exception:
+            pass
+        msg = self.a2a_bus.send(
+            sender=sender,
+            recipient=recipient,
+            intent=clean_intent,
+            payload={"message": message},
+        )
+        cb = _stream_callback_var.get()
+        if cb:
+            cb(sender.lower().replace("agent", ""), json.dumps({
+                "__type__": "a2a_banner",
+                "sender": sender,
+                "recipient": recipient,
+                "intent": clean_intent.value,
+                "preview": message[:60],
+            }))
+        return json.dumps({
+            "status": "SENT",
+            "message_id": getattr(msg, "message_id", str(msg)),
+            "sender": sender,
+            "recipient": recipient,
+            "intent": clean_intent.value,
+        })
+
+    def _a2a_tool(self, sender: str):
+        """StructuredTool send_a2a_message bound to a specialist sender."""
+        return StructuredTool.from_function(
+            func=lambda recipient, intent, message, _s=sender: self._send_a2a_message_impl(
+                recipient, intent, message, sender=_s),
+            name="send_a2a_message",
+            description=(
+                "Send an inter-agent message over the A2A bus to another ScopeForge agent "
+                "(e.g. 'AuditAgent', 'ReconAgent', 'Supervisor', 'ReportAgent')."
+            ),
+        )
+
+    def _apply_skill_tool_restrictions(self, tools: List[Any], query: str) -> List[Any]:
+        """Filter tools to the union of matched skills' allowed-tools (if any restricted).
+
+        Core-exempt: ask_user_question always remains callable.
+        """
+        try:
+            matched = self.skill_mgr.matched_skills(query or "")
+        except Exception:
+            return tools
+        union = SkillManager.allowed_tool_union(matched)
+        if union is None:
+            return tools
+        keep = set(union) | {"ask_user_question"}
+        filtered = [t for t in tools if getattr(t, "name", str(t)) in keep]
+        return filtered if filtered else tools
+
     def _safe_mcp_tools(self) -> List[Any]:
         """Discovered MCP tools for any node; empty on any discovery failure."""
         try:
@@ -1288,9 +1353,15 @@ class MultiAgentSecOpsOrchestrator:
         # MCP tools reach every specialization (previously supervisor/dev only).
         _seen = {getattr(t, "name", str(t)) for t in role_tools}
         role_tools = role_tools + [t for t in _mcp_tools if getattr(t, "name", str(t)) not in _seen]
+        if "ask_user_question" not in {getattr(t, "name", str(t)) for t in role_tools}:
+            role_tools = role_tools + [ask_user_question]
+        if "send_a2a_message" not in {getattr(t, "name", str(t)) for t in role_tools}:
+            role_tools = role_tools + [self._a2a_tool(recipient_label)]
         return agent_clean, recipient_label, custom_cfg, role_tools, sys_p
 
-    async def _run_subagent_async(self, agent_name: str, task: str, worktree_name: str = "") -> str:
+    async def _run_subagent_async(self, agent_name: str, task: str, worktree_name: str = "",
+                                  system_prompt_override: Optional[str] = None,
+                                  tools_override: Optional[List[Any]] = None) -> str:
         """Execute a specialized or custom subagent asynchronously and record A2A handover."""
         if worktree_name:
             # Isolated execution: copy the security context with workspace
@@ -1317,6 +1388,11 @@ class MultiAgentSecOpsOrchestrator:
                     )
             return await self._run_subagent_async(agent_name, task)
         agent_clean, recipient_label, custom_cfg, role_tools, sys_p = self._resolve_subagent_spec(agent_name)
+        if system_prompt_override:
+            sys_p = system_prompt_override
+        if tools_override is not None:
+            role_tools = list(tools_override)
+        role_tools = self._apply_skill_tool_restrictions(role_tools, task)
 
         self.a2a_bus.send(
             sender="Supervisor",
@@ -1450,9 +1526,13 @@ class MultiAgentSecOpsOrchestrator:
             output = f"Unknown subagent '{agent_name}'. Available: recon, audit, exploit, report, dev, CloudSecAgent, ApiSecAgent."
         return output
 
-    def _run_subagent(self, agent_name: str, task: str, worktree_name: str = "") -> str:
+    def _run_subagent(self, agent_name: str, task: str, worktree_name: str = "",
+                      system_prompt_override: Optional[str] = None,
+                      tools_override: Optional[List[Any]] = None) -> str:
         """Synchronous bridge to `_run_subagent_async` preserving SecurityRuntimeContext."""
-        coro = self._run_subagent_async(agent_name=agent_name, task=task, worktree_name=worktree_name)
+        coro = self._run_subagent_async(agent_name=agent_name, task=task, worktree_name=worktree_name,
+                                         system_prompt_override=system_prompt_override,
+                                         tools_override=tools_override)
         try:
             asyncio.get_running_loop()
             import concurrent.futures
@@ -1600,37 +1680,28 @@ class MultiAgentSecOpsOrchestrator:
         def _invoke_subagent_func(agent_name: str, task: str, worktree_name: str = "") -> str:
             return self._run_subagent(agent_name=agent_name, task=task, worktree_name=worktree_name or "")
 
-        def _send_a2a_message_func(recipient: str, intent: str, message: str) -> str:
-            clean_intent = A2AIntent.TASK_DELEGATION
-            try:
-                for member in A2AIntent:
-                    if member.value.lower() == intent.lower() or member.name.lower() == intent.lower():
-                        clean_intent = member
-                        break
-            except Exception:
-                pass
-            msg = self.a2a_bus.send(
-                sender="Supervisor",
-                recipient=recipient,
-                intent=clean_intent,
-                payload={"message": message},
+        def _run_isolated_skill_func(skill_name: str, task: str) -> str:
+            skill = self.skill_mgr.get_skill(skill_name)
+            if skill is None:
+                avail = [s.name for s in self.skill_mgr.list_skills()]
+                return json.dumps({"error": f"unknown skill {skill_name!r}", "available": avail})
+            _clean, _label, _cfg, base_tools, _p = self._resolve_subagent_spec("dev")
+            tools = list(base_tools)
+            if getattr(skill, "allowed_tools", None):
+                keep = set(skill.allowed_tools) | {"ask_user_question"}
+                filtered = [t for t in tools if getattr(t, "name", str(t)) in keep]
+                if filtered:
+                    tools = filtered
+            out = self._run_subagent(
+                "dev", task,
+                system_prompt_override=skill.instructions,
+                tools_override=tools,
             )
-            cb = _stream_callback_var.get()
-            if cb:
-                cb("supervisor", json.dumps({
-                    "__type__": "a2a_banner",
-                    "sender": "Supervisor",
-                    "recipient": recipient,
-                    "intent": clean_intent.value,
-                    "preview": message[:60],
-                }))
-            return json.dumps({
-                "status": "SENT",
-                "message_id": getattr(msg, "message_id", str(msg)),
-                "sender": "Supervisor",
-                "recipient": recipient,
-                "intent": clean_intent.value,
-            })
+            return json.dumps({"skill": skill.name, "isolated": True,
+                                 "output": str(out)[:12000]}, indent=2)
+
+        def _send_a2a_message_func(recipient: str, intent: str, message: str) -> str:
+            return self._send_a2a_message_impl(recipient, intent, message, sender="Supervisor")
 
         def _install_skill_func(repo_url: str) -> str:
             ok, msg, installed = self.skill_mgr.install_skill_from_repo(repo_url)
@@ -1749,6 +1820,21 @@ class MultiAgentSecOpsOrchestrator:
             msg = self.add_authorized_scope(target)
             return json.dumps({"status": "SUCCESS", "message": msg, "target": target})
 
+        def _set_execution_mode_func(mode: str) -> str:
+            prev = self.get_current_mode()
+            m = (mode or "").strip().lower()
+            if m not in ("plan", "artifacts", "audit", "redteam", "blueteam", "live"):
+                return json.dumps({"error": f"invalid mode {mode!r}; choose plan|artifacts|audit|redteam|blueteam|live"})
+            msg = self.set_mode(m)
+            try:
+                rid = getattr(self.session, "run_id", None)
+                if rid:
+                    self.session.sync_policy_to_run(rid, self.pipeline, session_mode=m)
+            except Exception:
+                pass
+            return json.dumps({"previous": prev, "mode": m,
+                                 "current": self.get_current_mode(), "message": msg})
+
         def _get_scope_status_func(**kwargs) -> str:
             gate = self.pipeline.get_scope_gate()
             return json.dumps({
@@ -1810,6 +1896,11 @@ class MultiAgentSecOpsOrchestrator:
                 description="Rescan SKILL.md files on disk so newly added skills apply without restart. Use after writing .scopeforge/skills/<name>/SKILL.md.",
             ),
             StructuredTool.from_function(
+                func=_run_isolated_skill_func,
+                name="run_isolated_skill",
+                description="Run a skill in an isolated subagent context (its instructions + allowed-tools only, fresh window). Use for skills declared with 'context: fork'. Args: skill_name, task.",
+            ),
+            StructuredTool.from_function(
                 func=_add_mcp_server_func,
                 name="add_mcp_server",
                 description="Add and activate a Model Context Protocol (MCP) server by name and command line.",
@@ -1853,6 +1944,11 @@ class MultiAgentSecOpsOrchestrator:
                 func=_get_scope_status_func,
                 name="get_scope_status",
                 description="Retrieve current read-only ScopeGate authorization status, active mode, and allowlist entries.",
+            ),
+            StructuredTool.from_function(
+                func=_set_execution_mode_func,
+                name="set_execution_mode",
+                description="Switch the ScopeGate execution mode yourself (plan|artifacts|audit|redteam|blueteam|live). Use EnterPlanMode-style discipline: escalate to live only when the task genuinely requires active verification against in-scope targets.",
             ),
         ] + self._get_run_workflow_tools()
 
@@ -2805,6 +2901,7 @@ class MultiAgentSecOpsOrchestrator:
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
+            all_tools = self._apply_skill_tool_restrictions(all_tools, str(last_message))
             res = await self._execute_react_agent_loop(
                 agent_name="supervisor",
                 system_prompt=sys_prompt,
@@ -2851,7 +2948,8 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     google_web_search,
-                ] + self._safe_mcp_tools()
+                ] + self._safe_mcp_tools() + [ask_user_question, self._a2a_tool("ReconAgent")]
+                recon_tools = self._apply_skill_tool_restrictions(recon_tools, str(last_message))
                 recon_prompt = (
                     "You are ReconAgent — ScopeForge's perimeter reconnaissance and asset mapping specialist.\n\n"
                     f"Target asset: {target or '(unspecified — check ScopeGate)'}\n"
@@ -2937,7 +3035,8 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     bash_cli,
-                ] + self._get_run_workflow_tools() + self._safe_mcp_tools()
+                ] + self._get_run_workflow_tools() + self._safe_mcp_tools() + [ask_user_question, self._a2a_tool("AuditAgent")]
+                audit_tools = self._apply_skill_tool_restrictions(audit_tools, str(last_message))
                 audit_prompt = (
                     "You are AuditAgent — ScopeForge's static analysis, artifact audit, and CVE correlation specialist.\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
@@ -3037,7 +3136,8 @@ class MultiAgentSecOpsOrchestrator:
                     evidence_recorder,
                     view_file,
                     grep_search,
-                ] + self._get_run_workflow_tools() + self._safe_mcp_tools()
+                ] + self._get_run_workflow_tools() + self._safe_mcp_tools() + [ask_user_question, self._a2a_tool("ExploitAgent")]
+                exploit_tools = self._apply_skill_tool_restrictions(exploit_tools, str(last_message))
                 exploit_prompt = (
                     "You are ExploitAgent — ScopeForge's falsifiable vulnerability verifier.\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
@@ -3274,6 +3374,7 @@ class MultiAgentSecOpsOrchestrator:
             # LIVE autonomous ReAct loop for DevAgent when connected to a real LLM
             if not is_mock:
                 dev_tools = list(ALL_CODE_TOOLS) + self._get_orchestrator_tools() + list(self.mcp.get_langchain_tools())
+                dev_tools = self._apply_skill_tool_restrictions(dev_tools, str(last_message))
                 dev_prompt = (
                     "You are DevAgent — ScopeForge's dedicated code workspace and developer operations agent.\n\n"
                     "You have direct execution capabilities to view files, edit files, write files, glob directory trees, "
@@ -3558,6 +3659,7 @@ class MultiAgentSecOpsOrchestrator:
             run_id=active_run_id,
             workspace=Path.cwd(),
             actor_sessions=actor_sessions or {},
+            question_callback=getattr(self, "question_callback", None),
         )
 
         initial_state: AgentState = {
