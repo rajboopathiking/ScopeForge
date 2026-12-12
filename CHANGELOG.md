@@ -2,6 +2,12 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.5] — 2026-12-12
+
+### ScopeGate: Local Screenshot Exemption
+- **`capture_screenshot` with a `file:` URL is allowed in live mode with empty authorized scope** (`middleware/scope_gate.py`): local-file screenshots perform no network egress, mirroring the existing literal-loopback exemption (`http://127.0.0.1:<port>` already allowed). Regression from `run_0008`: `file:///.../index.html` was denied, the model retried with no arguments, and the loop guard stopped the turn. The no-target block message now includes an actionable `url=`/`output_file=` hint (loopback dev-server and `file://` examples) so the model can self-correct. Remote targets, no-target calls, non-live modes, and all other tools remain blocked exactly as before — ScopeGate itself is unchanged.
+- **Tests**: 5 new tests (`test_scopegate_screenshot.py`); suite 280 Python + 48 TypeScript green.
+
 ## [1.4.4] — 2026-12-12
 
 ### Minimal Long-Running Execution (Steps 1–4)
