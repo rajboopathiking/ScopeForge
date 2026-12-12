@@ -241,8 +241,16 @@ def wrap_command(
     return argv, None
 
 
-def rlimit_preexec(*, max_cpu_s: int = 60, max_fsize_bytes: int = 64 * 1024 * 1024):
-    """Return a preexec_fn bounding core dumps, file size, and CPU time on POSIX."""
+def rlimit_preexec(*, max_cpu_s: int = 60, max_fsize_bytes: int = 2 * 1024 * 1024 * 1024):
+    """Return a preexec_fn bounding core dumps, file size, and CPU time on POSIX.
+
+    The file-size bound is a runaway-disk guard, not a working limit: at the
+    previous 64 MiB it truncated legitimate large files (e.g. Next.js SWC
+    ``.node`` binaries ~70 MB during ``npm install`` -> EFBIG / bus error,
+    run_0008) and, with soft == hard, children could not raise it. 2 GiB
+    keeps a bound while letting package installs, models, and build
+    artifacts complete.
+    """
     def _apply() -> None:
         try:
             import resource

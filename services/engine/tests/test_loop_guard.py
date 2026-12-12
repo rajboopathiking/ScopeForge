@@ -101,6 +101,27 @@ async def test_identical_mutating_calls_warn_then_stop_at_sixth(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_identical_discovery_calls_stop_at_sixth(monkeypatch):
+    """Discovery loops (run_0008: list_mcp_servers x10) stop like mutating calls."""
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[int] = []
+
+    def _list() -> str:
+        executed.append(1)
+        return '{"servers": []}'
+
+    tool = StructuredTool.from_function(func=_list, name="list_mcp_servers", description="dummy list")
+    orch = _orchestrator(tool, executed)
+    model = GuardAwareModel(lambda n: "<tool_call>list_mcp_servers</tool_call>")
+
+    result = await _run(orch, model, tool)
+
+    assert len(executed) == 5  # 6th identical discovery call blocked, not executed
+    assert "Stopped by loop guard" in str(result["messages"][-1].content)
+    assert result["token_usage"]["loop_guard_stopped"] == 1
+
+
+@pytest.mark.asyncio
 async def test_identical_readonly_polling_warns_but_never_stops(monkeypatch):
     monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
     executed: list[str] = []

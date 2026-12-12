@@ -983,6 +983,17 @@ READ_ONLY_PARALLEL_TOOLS = {
     "run_list_evidence",
 }
 
+# Pure-discovery tools: repeating an identical call can never make progress
+# (unlike polling a running task or re-reading a file after edits), so the
+# loop guard stops at 6 identical calls for these too — not just mutating
+# tools (run_0008 burned 20M tokens re-listing MCP servers).
+LOOP_GUARD_DISCOVERY_TOOLS = {
+    "list_mcp_servers",
+    "list_skills",
+    "get_scope_status",
+    "hackbot_status",
+}
+
 
 
 class MultiAgentSecOpsOrchestrator:
@@ -2492,7 +2503,11 @@ class MultiAgentSecOpsOrchestrator:
                     _gcount = tool_call_counts[_gkey]
                     if _gcount == 3:
                         guard_warnings.append(_gname)
-                    if blocked_index is None and _gcount >= 6 and _gname in MUTATING_TOOLS:
+                    if blocked_index is None and _gcount >= 6 and (
+                        _gname in MUTATING_TOOLS
+                        or _gname in LOOP_GUARD_DISCOVERY_TOOLS
+                        or _gname.endswith("hackbot_status")
+                    ):
                         blocked_index = _gidx
                 if blocked_index is not None:
                     for _gidx, (_gname, _gargs, _gid) in enumerate(parsed_calls):
