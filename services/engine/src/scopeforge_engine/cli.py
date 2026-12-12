@@ -537,10 +537,24 @@ class ScopeForgeCLI:
             self.console.print("\n[dim red]Action rejected by operator.[/dim red]")
             return False
 
-    def _terminal_question_callback(self, payload: Dict[str, Any]) -> str:
-        """Inline AskUserQuestion prompt: numbered options or free text."""
+    def _terminal_question_callback(self, payload: Dict[str, Any]):
+        """Inline AskUserQuestion prompt: numbered options or free text.
+
+        When the payload carries an approval_binding (scope authorization),
+        the answer echoes {approval_request_id, target} so the requester can
+        cryptographically bind this response to that exact pending request.
+        """
         question = str(payload.get("question", ""))
         options = payload.get("options") or []
+        binding = payload.get("approval_binding") if isinstance(payload, dict) else None
+
+        def _done(answer: str):
+            if isinstance(binding, dict) and binding.get("request_id"):
+                return {"answer": answer,
+                        "approval_request_id": binding.get("request_id"),
+                        "target": binding.get("target")}
+            return answer
+
         self.console.print()
         body = f"[bold]{rich_escape(question)}[/]"
         if options:
@@ -553,12 +567,12 @@ class ScopeForgeCLI:
             if options:
                 choice = input(f"Choose 1-{len(options)} or type your own answer > ").strip()
                 if choice.isdigit() and 1 <= int(choice) <= len(options):
-                    return str(options[int(choice) - 1].get("label", choice))
-                return choice
-            return input("Answer > ").strip()
+                    return _done(str(options[int(choice) - 1].get("label", choice)))
+                return _done(choice)
+            return _done(input("Answer > ").strip())
         except (KeyboardInterrupt, EOFError):
             self.console.print("\n[dim]Question dismissed.[/dim]")
-            return ""
+            return _done("")
 
     @staticmethod
     def _prompt_box_width() -> int:

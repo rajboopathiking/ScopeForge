@@ -661,8 +661,12 @@ def test_orchestrator_subagent_and_a2a_tools():
     assert "list_skills" in tool_map
     assert "add_mcp_server" in tool_map
     assert "list_mcp_servers" in tool_map
-    # Security fix: LLM must never be able to expand its own ScopeGate allowlist
-    assert "add_authorized_scope" not in tool_map
+    # Scope broadening: LLM-invocable ONLY via bound HITL approval (Phase 1).
+    # Without an interactive user channel it must fail closed — the model
+    # still cannot unilaterally expand its own ScopeGate allowlist.
+    assert "add_authorized_scope" in tool_map
+    _scope_res = json.loads(tool_map["add_authorized_scope"].invoke({"target": "93.184.216.34"}))
+    assert _scope_res["status"] == "DENIED"
 
     # Test invoke_subagent for recon (blocked cleanly when out-of-scope, emits A2A handover)
     recon_res = tool_map["invoke_subagent"].invoke({"agent_name": "recon", "task": "scan scanme.org"})

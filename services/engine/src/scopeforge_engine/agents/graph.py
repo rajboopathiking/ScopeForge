@@ -7,7 +7,9 @@ import contextvars
 import html
 import json
 import re
+import secrets
 import shutil
+import time
 import uuid
 from typing import Any, Callable, Dict, List, Literal, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -894,7 +896,7 @@ from ..llm_providers.models import LLMConfig, ProviderType
 from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
-from ..policy import CapabilityMint, policy_from_engagement
+from ..policy import CapabilityMint, check_addresses, is_loopback_literal, policy_from_engagement
 from ..proof_gate import evaluate as proof_gate_evaluate
 from ..rag.engine import LlamaSecRAG
 from ..reports import render_closeout
@@ -996,6 +998,9 @@ class MultiAgentSecOpsOrchestrator:
         self._fork_snapshot: Dict[str, Any] = {"messages": [], "findings": []}
         # AskUserQuestion transport (set by CLI/TUI; None = no user channel).
         self.question_callback = None
+        # Bound scope-authorization state (single-use pending request).
+        self._pending_scope_approval: Optional[Dict[str, Any]] = None
+        self._scope_ask_count = 0
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
         self.mint = CapabilityMint()
         _classifier = self._build_auto_classifier()
@@ -1062,6 +1067,116 @@ class MultiAgentSecOpsOrchestrator:
             gate.add_scope(target)
             return f"Added '{target}' to authorized scopes"
         return "ScopeGate middleware not found"
+
+    def _request_scope_authorization(self, target: str) -> str:
+        """HITL-bound scope registration (Phase 1): ask → verify binding → register+persist.
+
+        The human approval is cryptographically bound to this exact request
+        (request_id + target + run_id + nonce, single-use, 120s TTL) and echoed
+        back by the CLI/TUI question transport. Plain/unbound answers, replayed
+        approvals, expired bindings, forbidden/metadata/private targets, DNS
+        failures, and missing user channels all fail closed BEFORE any prompt
+        or registration. Only on a verified approve does deterministic code
+        register the scope and sync it into the run engagement (resume-safe).
+        """
+        gate = self.pipeline.get_scope_gate()
+        if gate is None:
+            return json.dumps({"status": "DENIED", "error": "ScopeGate middleware not found"})
+        host = gate._clean_host(target or "")
+        if not host:
+            return json.dumps({"status": "DENIED", "error": "empty target"})
+        already_ok, _why = gate._is_authorized(host)
+        if already_ok:
+            return json.dumps({"status": "AUTHORIZED", "target": host, "already_scoped": True,
+                                 "scopes": sorted(gate.authorized_scopes)})
+        if is_loopback_literal(host):
+            return json.dumps({"status": "AUTHORIZED", "target": host, "already_scoped": True,
+                                 "note": "literal loopback is exempt in live mode; no registration needed",
+                                 "scopes": sorted(gate.authorized_scopes)})
+        forbidden, fb_reason = gate._is_forbidden(host)
+        if forbidden:
+            return json.dumps({"status": "DENIED", "target": host, "error": fb_reason})
+        # Address safety BEFORE prompting: never ask to approve metadata/private targets.
+        try:
+            if gate._is_ip(host):
+                _ips = [host]
+            else:
+                _ips = gate._resolver(host)
+        except OSError as exc:
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": f"DNS resolution failed for '{host}': {exc}"})
+        ok_ip, why_ip = check_addresses(_ips, False)
+        if not ok_ip:
+            return json.dumps({"status": "DENIED", "target": host, "error": why_ip})
+        # No user channel → fail closed without prompting.
+        _ctx = get_security_context()
+        cb = getattr(_ctx, "question_callback", None) if _ctx is not None else None
+        if cb is None:
+            cb = getattr(self, "question_callback", None)
+        if cb is None:
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": "no interactive user channel; scope cannot be broadened headlessly"})
+        # Anti-spam: at most 3 scope asks per orchestrator (session).
+        self._scope_ask_count = int(getattr(self, "_scope_ask_count", 0) or 0) + 1
+        if self._scope_ask_count > 3:
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": "scope-ask budget exhausted for this session; use /scope add manually"})
+        binding = {
+            "request_id": secrets.token_hex(16),
+            "target": host,
+            "run_id": getattr(self.session, "run_id", None) or "ephemeral",
+            "nonce": secrets.token_hex(8),
+            "expires_at": time.time() + 120,
+        }
+        self._pending_scope_approval = binding
+        payload = {
+            "question": (
+                f"Add '{host}' to the authorized scope? Approving registers this exact "
+                "target for active testing in this session (persisted across resume). "
+                "Denying leaves ScopeGate unchanged."
+            ),
+            "options": [
+                {"label": "Approve — add to scope", "description": f"Register {host} and proceed"},
+                {"label": "Deny", "description": "Do not add; stop probing this target"},
+            ],
+            "approval_binding": binding,
+        }
+        try:
+            ans = cb(payload)
+        except Exception as exc:
+            self._pending_scope_approval = None
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": f"approval callback failed: {exc}"[:300]})
+        # Single-use: pop BEFORE verification so replays can never match.
+        pending = self._pending_scope_approval
+        self._pending_scope_approval = None
+        if pending is None or not isinstance(ans, dict):
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": "unbound approval answer rejected (fail-closed)"})
+        if (ans.get("approval_request_id") != pending["request_id"]
+                or ans.get("target") != pending["target"]):
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": "approval binding mismatch — approval rejected"})
+        if time.time() > float(pending.get("expires_at") or 0):
+            return json.dumps({"status": "DENIED", "target": host, "error": "approval request expired"})
+        label = str(ans.get("answer") or ans.get("label") or "")
+        if not label.startswith("Approve"):
+            return json.dumps({"status": "DENIED", "target": host,
+                                 "error": "operator declined scope authorization"})
+        try:
+            self.add_authorized_scope(host)
+        except Exception as exc:
+            return json.dumps({"status": "DENIED", "target": host, "error": str(exc)[:300]})
+        rid = getattr(self.session, "run_id", None)
+        if rid:
+            try:
+                self.session.sync_policy_to_run(rid, self.pipeline,
+                                                  session_mode=self.get_current_mode())
+            except Exception:
+                pass
+        return json.dumps({"status": "AUTHORIZED", "target": host,
+                              "request_id": pending["request_id"],
+                              "scopes": sorted(gate.authorized_scopes)})
 
     def get_current_mode(self) -> str:
         """Get the current ScopeGate execution mode."""
@@ -1856,8 +1971,7 @@ class MultiAgentSecOpsOrchestrator:
                 return json.dumps({"error": str(e)[:500], "server": server, "task_id": task_id})
 
         def _add_scope_func(target: str) -> str:
-            msg = self.add_authorized_scope(target)
-            return json.dumps({"status": "SUCCESS", "message": msg, "target": target})
+            return self._request_scope_authorization(target)
 
         def _set_execution_mode_func(mode: str) -> str:
             prev = self.get_current_mode()
@@ -1991,6 +2105,16 @@ class MultiAgentSecOpsOrchestrator:
                 func=_set_execution_mode_func,
                 name="set_execution_mode",
                 description="Switch the ScopeGate execution mode yourself (plan|artifacts|audit|redteam|blueteam|live). Use EnterPlanMode-style discipline: escalate to live only when the task genuinely requires active verification against in-scope targets.",
+            ),
+            StructuredTool.from_function(
+                func=_add_scope_func,
+                name="add_authorized_scope",
+                description=(
+                    "Register a target in the authorized scope — asks the human operator first "
+                    "(single HITL prompt bound to this exact request). Call this when a needed target "
+                    "is not in scope (check get_scope_status first); never probe an unscoped target and "
+                    "never investigate ScopeForge internals to work around scope. Returns AUTHORIZED/DENIED."
+                ),
             ),
         ] + self._get_run_workflow_tools()
 
@@ -2955,7 +3079,11 @@ class MultiAgentSecOpsOrchestrator:
                 "parameter or bash_background_run + poll. Literal loopback (127.0.0.1/localhost) is allowed in live "
                 "mode with empty scope for testing your own dev server; everything else still needs /scope add.\n"
                 "14. EXPLORATION BUDGET: after ~5 discovery actions without writing or executing code, stop researching "
-                "and act on partial knowledge — verify by execution, not by reading more framework source.\n\n"
+                "and act on partial knowledge — verify by execution, not by reading more framework source.\n"
+                "15. SCOPE AUTHORIZATION: when a target you need is not in authorized scopes, call "
+                "add_authorized_scope(target) — it asks the operator directly and registers on approval. Never probe "
+                "an unscoped target first and never read ScopeForge's own source to work around scope; if it returns "
+                "DENIED, stop and report instead of retrying probes.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
