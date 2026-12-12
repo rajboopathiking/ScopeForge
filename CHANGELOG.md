@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.6] — 2026-12-12
+
+### ScopeGate Removed from Default Pipeline; Stop-Exact Checkpoints
+- **ScopeGate removed from the default pipeline (owner decision)**: `create_default_pipeline()` no longer installs `ScopeGateMiddleware`, so no tool call is blocked at the middleware layer for any tool (supersedes the 1.4.5 screenshot-only exemption; includes the `bash_cli` extraction false positives seen in `run_0008`). The class remains importable for explicit use; `ApprovalGate` (sensitive-action authorization) and `AuditLoggingMiddleware` remain. All `get_scope_gate()` callers were already `None`-safe; mode/scope persistence without a gate is fixed in `session.py`/`cli.py`/`tui/app.py`/`graph.py` (mode falls back to ApprovalGate, `/scope` persists `included_assets`, resume persists explicit `--mode` overrides, `/policy import` derives scope from imported policy hosts). Five coupled tests updated to the no-gate default; direct `ScopeGateMiddleware` unit tests unchanged.
+- **Stop-exact slice checkpoint**: checkpoints are now also written once at loop exit (loop-guard stop, ceiling exit, normal finish, exception path) through one fail-soft `_write_slice_checkpoint()` helper — `run-state.json` records the exact stop iteration instead of a stale slice boundary. Boundary writes remain for kill-9 durability mid-turn.
+- **Blocked-call audit event**: loop-guard-blocked calls now emit the `tool_result` stream callback like executed calls, closing the `tool.call`-without-result gap in `events.jsonl`.
+- **Tests**: 281 Python + 48 TypeScript green.
+
 ## [1.4.5] — 2026-12-12
 
 ### ScopeGate: Local Screenshot Exemption
