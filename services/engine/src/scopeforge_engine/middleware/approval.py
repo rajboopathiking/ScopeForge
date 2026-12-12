@@ -6,6 +6,7 @@ import fnmatch
 import hashlib
 import json
 import re
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -75,6 +76,12 @@ class ApprovalGateMiddleware(BaseMiddleware):
         self.classifier = classifier
         self.classifier_timeout_s = max(1.0, float(classifier_timeout_s))
         self._classifier_cache: Dict[str, Tuple[str, str]] = {}
+        # Persisted approval decision history (observability): every human /
+        # classifier / deny-rule decision is recorded; appended to
+        # history_path (approvals.jsonl) when wired by the orchestrator run.
+        self.approval_history: List[Dict[str, Any]] = []
+        self.history_path: Optional[Path] = None
+
         self.mode = mode.lower()
         pm = (permission_mode or "default").lower()
         self.permission_mode = pm if pm in VALID_PERMISSION_MODES else "default"
@@ -83,6 +90,39 @@ class ApprovalGateMiddleware(BaseMiddleware):
         self.rules: Dict[str, List[str]] = {"allow": [], "deny": []}
         self.load_rules()
         self.pending_requests: Dict[str, ToolApprovalRequest] = {}
+
+    def record_decision(self, tool_name: str, agent: str, decision: str,
+                        source: str, reason: str = "") -> None:
+        rec = {"ts": time.time(), "tool": tool_name, "agent": agent,
+               "decision": decision, "source": source, "reason": str(reason)[:200]}
+        self.approval_history.append(rec)
+        if self.history_path is not None:
+            try:
+                self.history_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.history_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec) + "\n")
+            except OSError:
+                pass
+
+    def load_history(self) -> int:
+        """Load persisted approval history from history_path (if set)."""
+        if self.history_path is None or not Path(self.history_path).exists():
+            return 0
+        loaded: List[Dict[str, Any]] = []
+        try:
+            for line in Path(self.history_path).read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    loaded.append(json.loads(line))
+                except ValueError:
+                    continue
+        except OSError:
+            return 0
+        if loaded:
+            self.approval_history = loaded
+        return len(loaded)
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode.lower()
@@ -337,7 +377,10 @@ class ApprovalGateMiddleware(BaseMiddleware):
         tool_args: Dict[str, Any],
         metadata: Dict[str, Any],
     ) -> Tuple[bool, str, Dict[str, Any]]:
+        _agent = metadata.get("agent", "Agent")
         if any(self._rule_matches(r, tool_name, tool_args) for r in self.rules.get("deny", [])):
+            self.record_decision(tool_name, _agent, "deny", "deny-rule",
+                                 "Blocked by scoped deny rule")
             return False, f"Blocked by scoped deny rule for '{tool_name}'.", tool_args
 
         if self.permission_mode == "plan-only" and (tool_name in MUTATING_TOOLS or tool_name.startswith("mcp_")):
@@ -362,8 +405,10 @@ class ApprovalGateMiddleware(BaseMiddleware):
                     return True, "", tool_args
                 _verdict, _creason = self._classify(tool_name, tool_args, _reason, metadata)
                 if _verdict == "allow":
+                    self.record_decision(tool_name, _agent, "allow", "classifier", _creason or _reason)
                     return True, "", tool_args
                 if _verdict == "deny":
+                    self.record_decision(tool_name, _agent, "deny", "classifier", _creason or _reason)
                     return False, f"Auto-mode classifier DENIED '{tool_name}': {_creason or _reason}", tool_args
                 # "ask" → fall through to the human approval flow below.
             elif any(self._rule_matches(r, tool_name, tool_args) for r in self.rules.get("allow", [])):
@@ -393,6 +438,8 @@ class ApprovalGateMiddleware(BaseMiddleware):
         if self.approval_callback is None:
             # Fail closed: never allow sensitive/gated tool execution silently.
             req.approved = False
+            self.record_decision(tool_name, _agent, "deny", "fail-closed",
+                                 "no approval handler configured")
             return (
                 False,
                 f"Operator approval required for tool '{tool_name}' (Request ID: {req_id}), but no approval handler is configured (fail closed).",
@@ -401,6 +448,7 @@ class ApprovalGateMiddleware(BaseMiddleware):
 
         approved = bool(self.approval_callback(req))
         req.approved = approved
+        self.record_decision(tool_name, _agent, "allow" if approved else "deny", "human", reason)
         if not approved:
             return False, f"Operator DENIED approval for tool '{tool_name}' (Request ID: {req_id})", tool_args
         return True, "", tool_args
@@ -428,8 +476,20 @@ def execute_permissions_command(
             f"- **Allow Rules (non-hard-gated):**\n{allow_lines}\n"
             f"- **Deny Rules (always override):**\n{deny_lines}\n\n"
             "*Usage:* `/permissions mode <name>`, `/permissions allow <rule>`, "
-            "`/permissions deny <rule>`, `/permissions remove <allow|deny> <rule>`, `/permissions clear`"
+            "`/permissions deny <rule>`, `/permissions remove <allow|deny> <rule>`, `/permissions clear`, `/permissions history`"
         )
+
+    if sub == "history":
+        hist = approval_gate.approval_history or []
+        if not hist:
+            return "🔐 **Approval History:** *(no recorded decisions yet)*"
+        lines = [
+            f"- `{time.strftime('%H:%M:%S', time.localtime(r.get('ts', 0)))}` "
+            f"`{r.get('tool')}` [{r.get('decision')} via {r.get('source')}] "
+            f"agent={r.get('agent')} — {r.get('reason', '')}"
+            for r in hist[-20:]
+        ]
+        return "🔐 **Approval History (latest 20):**\n" + "\n".join(lines)
 
     if sub == "mode":
         if not rest:

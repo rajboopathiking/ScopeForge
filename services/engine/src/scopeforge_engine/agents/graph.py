@@ -907,6 +907,7 @@ from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
 from ..context_manager import fit_window, needs_compaction, resolve_context_budget
+from ..execution_budget import ExecutionBudget, budget_allows_resume
 from ..task_ledger import apply_operation as _ledger_apply
 from ..task_ledger import get_task as _ledger_get
 from ..task_ledger import render_ledger_for_prompt
@@ -2365,6 +2366,26 @@ class MultiAgentSecOpsOrchestrator:
         except (TypeError, ValueError):
             _ceiling_env = 200
         turn_ceiling = max(_slice_size, min(_ceiling_env, 10000))
+        _budget = ExecutionBudget.from_env()
+        _budget_start = time.time()
+        _budget_stop: Optional[Tuple[str, str]] = None
+        _tool_exec_count = [0]
+        # Initial running checkpoint: a cancel at ANY point leaves a
+        # recoverable checkpoint (hashes accumulate from here).
+        try:
+            _rid_init = state.get("run_id") or getattr(self.session, "run_id", None)
+            if _rid_init:
+                from ..checkpoints import write_checkpoint as _wc_init
+
+                _wc_init(self.run_store, _rid_init, {
+                    "status": "running", "agent": agent_name,
+                    "iteration_count": 0, "slices": 0,
+                    "turn_ceiling": int(turn_ceiling),
+                    "completed_call_hashes": sorted(_resumed_hashes),
+                    "completed_calls": [],
+                })
+        except Exception:
+            pass
         _slices_done = [0]
         _checkpointed_at: set = set()
         _call_counts: Dict[str, int] = {}
@@ -2391,7 +2412,7 @@ class MultiAgentSecOpsOrchestrator:
                         "status": "running", "agent": agent_name,
                         "iteration_count": int(it), "slices": int(_slices_done[0]),
                         "turn_ceiling": int(turn_ceiling),
-                        "completed_call_hashes": sorted(_completed_hashes),
+                        "completed_call_hashes": sorted(_completed_hashes | _resumed_hashes),
                         "completed_calls": list(_completed_calls[-50:]),
                     })
                 except Exception:
@@ -2408,6 +2429,17 @@ class MultiAgentSecOpsOrchestrator:
                 if iteration > 0 and iteration % _slice_size == 0 and iteration not in _checkpointed_at:
                     _checkpointed_at.add(iteration)
                     _slice_checkpoint(iteration)
+                # Execution budget (Phase 9): stop scheduling at ceilings.
+                _exhausted = _budget.check(
+                    tokens_used=int(total_usage.get("input_tokens", 0)) + int(total_usage.get("output_tokens", 0)),
+                    duration_s=time.time() - _budget_start,
+                    tool_calls=int(_tool_exec_count[0]),
+                    cost_usd=_budget.estimate_cost(
+                        int(total_usage.get("input_tokens", 0)), int(total_usage.get("output_tokens", 0))),
+                )
+                if _exhausted is not None:
+                    _budget_stop = _exhausted
+                    break
                 # Token-aware window (Phase 3): deterministic fit replaces
                 # count-based LLM compaction; objective + system always pinned.
                 if needs_compaction(current_msgs, token_budget=_ctx_budget,
@@ -2715,6 +2747,8 @@ class MultiAgentSecOpsOrchestrator:
                     out = await asyncio.to_thread(
                         self._invoke_tool_safely, tool_map[tc_name], tc_args,
                         f"{agent_name.capitalize()}Agent")
+                    if not str(out).startswith(("[Tool Blocked", "[Hook Blocked")):
+                        _tool_exec_count[0] += 1
                     if (tc_name in self.SIDE_EFFECTING_TOOLS
                             and not str(out).startswith(("[Tool Blocked", "[Hook Blocked"))):
                         _completed_hashes.add(_h)
@@ -2782,9 +2816,10 @@ class MultiAgentSecOpsOrchestrator:
                     break
 
             # Synthesis safeguard for multi-step workflows or turn-ceiling limits
-            if (iteration >= turn_ceiling and getattr(response, "tool_calls", None)) or (
+            # (skipped on budget exhaustion — no further LLM spend past the ceiling)
+            if not _budget_stop and ((iteration >= turn_ceiling and getattr(response, "tool_calls", None)) or (
                 not str(getattr(response, "content", "") or "").strip() and iteration > 0
-            ):
+            )):
                 synth_msgs = _compact_context(list(current_msgs), max_messages=16)
                 synth_msgs.append(
                     SystemMessage(
@@ -3146,6 +3181,14 @@ class MultiAgentSecOpsOrchestrator:
                         )
                     )
 
+        if _budget_stop is not None:
+            _bdim, _breason = _budget_stop
+            response = AIMessage(content=(
+                f"⏸ **Turn budget exhausted ({_bdim})** — {_breason}.\n\n"
+                "Execution halted at a safe boundary and checkpointed. "
+                f"Raise the budget (e.g. `{_budget.raise_hint(_bdim)}`) and resume the run to continue; "
+                "already-completed operations will not be replayed."
+            ))
         clean_res = _clean_tool_call_text(str(response.content).strip())
         if not clean_res.strip():
             clean_res = str(response.content).strip()
@@ -3161,6 +3204,7 @@ class MultiAgentSecOpsOrchestrator:
                 "slices": int(_slices_done[0]),
                 "turn_ceiling": int(turn_ceiling),
                 "loop_guard_stopped": bool(_loop_guard_stop),
+                "budget_exhausted": (_budget_stop[0] if _budget_stop else None),
             })
         except Exception:
             pass
@@ -3170,13 +3214,29 @@ class MultiAgentSecOpsOrchestrator:
                 if _ridf:
                     from ..checkpoints import write_checkpoint
 
-                    write_checkpoint(self.run_store, _ridf, {
-                        "status": "completed", "agent": agent_name,
-                        "iteration_count": int(iteration), "slices": int(_slices_done[0]),
-                        "turn_ceiling": int(turn_ceiling),
-                        "completed_call_hashes": sorted(_completed_hashes | _resumed_hashes),
-                        "completed_calls": list(_completed_calls[-50:]),
-                    })
+                    if _budget_stop is not None:
+                        _bdim2, _breason2 = _budget_stop
+                        write_checkpoint(self.run_store, _ridf, {
+                            "status": "budget_paused", "agent": agent_name,
+                            "iteration_count": int(iteration), "slices": int(_slices_done[0]),
+                            "turn_ceiling": int(turn_ceiling),
+                            "completed_call_hashes": sorted(_completed_hashes | _resumed_hashes),
+                            "completed_calls": list(_completed_calls[-50:]),
+                            "budget_stop": {"dimension": _bdim2,
+                                            "limit": _budget.limit_for(_bdim2),
+                                            "reason": _breason2,
+                                            "used": {"tokens": int(total_usage.get("input_tokens", 0)) + int(total_usage.get("output_tokens", 0)),
+                                                     "tool_calls": int(_tool_exec_count[0])}},
+                            "budget": _budget.snapshot(),
+                        })
+                    else:
+                        write_checkpoint(self.run_store, _ridf, {
+                            "status": "completed", "agent": agent_name,
+                            "iteration_count": int(iteration), "slices": int(_slices_done[0]),
+                            "turn_ceiling": int(turn_ceiling),
+                            "completed_call_hashes": sorted(_completed_hashes | _resumed_hashes),
+                            "completed_calls": list(_completed_calls[-50:]),
+                        })
         except Exception:
             pass
         response = self.pipeline.run_after_llm(response, {"agent": agent_name.capitalize()})
@@ -4059,6 +4119,34 @@ class MultiAgentSecOpsOrchestrator:
         if active_run_id:
             try:
                 _rs = self.run_store.get_run(active_run_id)
+                # Budget-exhaustion gate: resume only with an explicitly raised budget.
+                try:
+                    from ..checkpoints import load_checkpoint as _load_cp
+
+                    _cp_gate = _load_cp(self.run_store, active_run_id)
+                except Exception:
+                    _cp_gate = None
+                if _cp_gate and _cp_gate.get("budget_stop"):
+                    _ok_resume, _why = budget_allows_resume(_cp_gate, ExecutionBudget.from_env())
+                    if not _ok_resume:
+                        return {
+                            "messages": [AIMessage(content=(
+                                f"⏸ Run `{active_run_id}` is budget-paused: {_why}. "
+                                "Raise the budget and retry — it is never silently reset."
+                            ))],
+                            "active_agent": "supervisor", "next_step": "end",
+                            "findings": [], "paused": True, "budget_blocked": True,
+                            "token_usage": {"input_tokens": 0, "output_tokens": 0},
+                        }
+                    try:
+                        from ..checkpoints import write_checkpoint as _wc_gate
+
+                        _cp2 = dict(_cp_gate)
+                        _cp2.pop("budget_stop", None)
+                        _cp2["status"] = "running"
+                        _wc_gate(self.run_store, active_run_id, _cp2)
+                    except Exception:
+                        pass
                 if _rs.get("status") == "paused":
                     return {
                         "messages": [AIMessage(content=(
@@ -4152,6 +4240,14 @@ class MultiAgentSecOpsOrchestrator:
 
         tok = _stream_callback_var.set(_recording_on_token)
         try:
+            # Persisted approval history wiring (per-run approvals.jsonl).
+            try:
+                _agate = self.pipeline.get_middleware("ApprovalGate")
+                if _agate is not None and active_run_id:
+                    _agate.history_path = self.run_store.run_dir(active_run_id) / "approvals.jsonl"
+                    _agate.load_history()
+            except Exception:
+                pass
             with use_security_context(sec_ctx):
                 final_state = await self.graph.ainvoke(initial_state)
 
