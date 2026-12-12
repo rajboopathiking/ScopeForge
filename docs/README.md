@@ -4,7 +4,7 @@
 
 | Doc | What it covers | Source of truth |
 |---|---|---|
-| **[../CHANGELOG.md](../CHANGELOG.md)** | Release history (`v0.1.31` autonomous hackbot planner; `v0.1.30` unified `RunStore` workflows, continuous live planner, permissions & release notes) | Git tags & releases |
+| **[../CHANGELOG.md](../CHANGELOG.md)** | Release history (`v0.1.33` Tier-0 honesty fixes + lifecycle hooks + OpenCode Go support; `v0.1.31` autonomous hackbot planner; `v0.1.30` unified `RunStore` workflows, continuous live planner, permissions & release notes) | Git tags & releases |
 | **[SCOPEFORGE_MANUAL.md](SCOPEFORGE_MANUAL.md)** | **Master Guide**: Complete system manual (TUI, LangGraph, RAG, Wiki, Skills, MCP, RoE, and Benchmarks) | Entire Suite Reference |
 | **[setup.md](setup.md)** | Prerequisites, quickstart, layout, daily loop, CLI, lab, providers, verification, packaging, troubleshooting | This file + `README.md` |
 | **[tui_guide.md](tui_guide.md)** | Claude Code & Open Code style Textual TUI user guide, shortcuts, layout, and commands | `scopeforge_engine/tui/` |
@@ -12,6 +12,8 @@
 | **[skills.md](skills.md)** | Specialized agent skills (`SKILL.md`), auto-detection triggers, and custom playbooks | `scopeforge_engine/skills/` |
 | **[mcp.md](mcp.md)** | Model Context Protocol (MCP) customization, tool integration, and ScopeGate wrapping | `scopeforge_engine/mcp_bridge.py` |
 | **[hackbot.md](hackbot.md)** | Autonomous hackbot planner: attack graph, coverage ledger, Bayesian hypotheses, tool pickup, parallel scheduler; agent tools, skill, MCP server | `scopeforge_engine/hackbot/` |
+| **[hooks.md](hooks.md)** | Lifecycle hooks (`PreToolUse`/`PostToolUse`/`SessionStart`/`Stop`) from `hooks.json` | `scopeforge_engine/hooks.py` |
+| [claude-code-gap-analysis.md](claude-code-gap-analysis.md) | Claude Code feature-parity audit, ROI-ranked backlog | This file |
 | **[cybersecurity_harness_comparison.md](cybersecurity_harness_comparison.md)** | Why ScopeForge is better than generic agent harnesses for cybersecurity tasks | Architecture & Evaluation |
 | [architecture.md](architecture.md) | Two-process model, JSON-RPC stdio, run store, dependency rules, diagrams | `apps/terminal` + `services/engine` + `packages/protocol-schema` |
 | [threat-model.md](threat-model.md) | Assets, actors, trust boundaries, abuse cases, mitigations | `plan.md` §16 + `services/engine/src/scopeforge_engine/policy.py` |

@@ -891,6 +891,7 @@ from ..a2a.protocol import A2AIntent, A2AMessage
 from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
+from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
 from ..policy import CapabilityMint, policy_from_engagement
@@ -986,6 +987,9 @@ class MultiAgentSecOpsOrchestrator:
         self.a2a_bus = a2a_bus or A2ABus(log_path=self.store_root / "a2a_log.jsonl")
         self.skill_mgr = skill_manager or SkillManager(skills_dir=self.store_root / "skills")
         self.mcp = mcp_bridge or MCPBridge(home=self.store_root)
+        self.hook_entries = load_hooks(Path.cwd())
+        self._hook_session_context = ""
+        self._hooks_started = False
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
         self.mint = CapabilityMint()
 
@@ -1021,6 +1025,7 @@ class MultiAgentSecOpsOrchestrator:
                 evidence_count = len(EvidenceVault(self.run_store, rid).list())
             except Exception:
                 pass
+        hook_ctx = getattr(self, "_hook_session_context", "")
         return (
             "[Active Engagement State]\n"
             f"- Run ID: {rid or '(ephemeral)'} (Cases: {cases_count}, Evidence Artifacts: {evidence_count})\n"
@@ -1031,6 +1036,7 @@ class MultiAgentSecOpsOrchestrator:
             f"- External CLI Scanners Available on PATH: {', '.join(scanners) if scanners else '(none — using built-in AST taint & OSV/lockfile engines)'}\n"
             f"- Specialist Agents Available: recon, audit, exploit, report, dev"
             + (f", {', '.join(custom_names)}" if custom_names else "")
+            + (f"\n- SessionStart Hook Output:\n{hook_ctx}" if hook_ctx else "")
         )
 
     def set_mode(self, mode: str):
@@ -1109,9 +1115,23 @@ class MultiAgentSecOpsOrchestrator:
                 continue
         return "\n".join(sections)
 
+    def _safe_mcp_tools(self) -> List[Any]:
+        """Discovered MCP tools for any node; empty on any discovery failure."""
+        try:
+            return list(self.mcp.get_langchain_tools())
+        except Exception:
+            return []
+
     def _invoke_tool_safely(self, tool_func: Any, args: Dict[str, Any], agent_name: str) -> str:
-        """Execute a tool through the middleware pipeline."""
+        """Execute a tool through the middleware pipeline (hooks wrap the pipeline)."""
         tool_name = getattr(tool_func, "name", str(tool_func))
+        # PreToolUse lifecycle hook (Claude Code-style): user policy runs first.
+        _pre = run_hooks("PreToolUse", {
+            "tool_name": tool_name, "tool_args": args,
+            "agent": agent_name, "cwd": str(Path.cwd()),
+        }, getattr(self, "hook_entries", {}) or {})
+        if _pre.blocked:
+            return f"[Hook Blocked (PreToolUse): {_pre.reason}]"
         allowed, reason, modified_args = self.pipeline.run_before_tool(
             tool_name=tool_name,
             tool_args=args,
@@ -1154,6 +1174,15 @@ class MultiAgentSecOpsOrchestrator:
                 f"... [ScopeForge Context Window Safeguard: {omitted} characters truncated to avoid token overflow.{spill_hint}] ...\n\n"
                 f"{out_str[-TAIL_CHARS:]}"
             )
+        # PostToolUse lifecycle hook: feedback (e.g. lint/SAST on edited files)
+        # is appended to the tool result the model sees.
+        _post = run_hooks("PostToolUse", {
+            "tool_name": tool_name, "tool_args": modified_args,
+            "agent": agent_name, "cwd": str(Path.cwd()),
+            "result_preview": out_str[:2000],
+        }, getattr(self, "hook_entries", {}) or {})
+        if _post.outputs:
+            out_str += "\n[PostToolUse hook output]\n" + "\n".join(_post.outputs)[:3000]
         return out_str
 
     def _resolve_subagent_spec(self, agent_name: str) -> tuple[str, str, Optional[Any], List[Any], str]:
@@ -1171,6 +1200,12 @@ class MultiAgentSecOpsOrchestrator:
 
         recipient_label = custom_cfg.name if custom_cfg else f"{agent_clean.capitalize()}Agent"
         all_map = {getattr(t, "name", str(t)): t for t in ALL_SUITE_TOOLS}
+        try:
+            _mcp_tools = list(self.mcp.get_langchain_tools())
+        except Exception:
+            _mcp_tools = []
+        for _t in _mcp_tools:
+            all_map[getattr(_t, "name", str(_t))] = _t
         if custom_cfg is not None:
             role_tools = [all_map[t] for t in custom_cfg.tools if t in all_map] or list(ALL_SUITE_TOOLS)
             sys_p = custom_cfg.system_prompt + "\nOnly report observed tool outputs; never invent results."
@@ -1189,6 +1224,9 @@ class MultiAgentSecOpsOrchestrator:
         else:
             role_tools = list(ALL_CODE_TOOLS) + list(ALL_ARTIFACT_TOOLS)
             sys_p = "You are DevAgent. Execute workspace code inspection, diffs, edits, and tests accurately."
+        # MCP tools reach every specialization (previously supervisor/dev only).
+        _seen = {getattr(t, "name", str(t)) for t in role_tools}
+        role_tools = role_tools + [t for t in _mcp_tools if getattr(t, "name", str(t)) not in _seen]
         return agent_clean, recipient_label, custom_cfg, role_tools, sys_p
 
     async def _run_subagent_async(self, agent_name: str, task: str) -> str:
@@ -1549,7 +1587,21 @@ class MultiAgentSecOpsOrchestrator:
                     pass
                 self.mcp.registry.add_server(name, command)
                 self.mcp.enable_server(name)
-                return json.dumps({"status": "SUCCESS", "message": f"MCP server '{name}' added and enabled."})
+                # Refresh discovery NOW (was: never refreshed on this path, so
+                # the server showed enabled but its tools never appeared).
+                disc = self.mcp.refresh(name)
+                n_tools = int(disc.get("tools") or 0)
+                err = str(disc.get("error") or "")
+                msg = f"MCP server '{name}' added and enabled; {n_tools} tool(s) discovered."
+                if n_tools == 0:
+                    msg += (" No tools discovered yet — check the command runs and "
+                            "answers MCP initialize/tools/list, then call reload_mcp.")
+                if err:
+                    msg += f" Discovery error: {err}"
+                msg += " New tools are callable from the next turn."
+                return json.dumps({"status": "SUCCESS", "message": msg,
+                                     "tools_discovered": n_tools,
+                                     "discovery_error": err})
             except Exception as e:
                 return json.dumps({"status": "ERROR", "error": str(e)})
 
@@ -2642,7 +2694,7 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     google_web_search,
-                ]
+                ] + self._safe_mcp_tools()
                 recon_prompt = (
                     "You are ReconAgent — ScopeForge's perimeter reconnaissance and asset mapping specialist.\n\n"
                     f"Target asset: {target or '(unspecified — check ScopeGate)'}\n"
@@ -2653,6 +2705,7 @@ class MultiAgentSecOpsOrchestrator:
                     f"Always state `{target or 'scope status'}` and queried ports `{ports}` accurately.\n"
                     f"Prefix your final response with '### [ReconAgent] Perimeter Assessment for `{target or 'unscoped'}` (Ports: {ports})'."
                 )
+                recon_prompt += "\n" + self.skill_mgr.get_prompt_instructions(str(last_message))
                 a2a_msg = self.a2a_bus.send(
                     sender="ReconAgent",
                     recipient="AuditAgent",
@@ -2727,7 +2780,7 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     bash_cli,
-                ] + self._get_run_workflow_tools()
+                ] + self._get_run_workflow_tools() + self._safe_mcp_tools()
                 audit_prompt = (
                     "You are AuditAgent — ScopeForge's static analysis, artifact audit, and CVE correlation specialist.\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
@@ -2737,6 +2790,7 @@ class MultiAgentSecOpsOrchestrator:
                     "Never invent findings.\n"
                     f"Prefix your final response with '### [AuditAgent] Vulnerability Analysis & SAST Audit{(' — ' + cve_query) if cve_query else ''}'."
                 )
+                audit_prompt += "\n" + self.skill_mgr.get_prompt_instructions(str(last_message))
                 a2a_msg = self.a2a_bus.send(
                     sender="AuditAgent",
                     recipient="ExploitAgent",
@@ -2826,7 +2880,7 @@ class MultiAgentSecOpsOrchestrator:
                     evidence_recorder,
                     view_file,
                     grep_search,
-                ] + self._get_run_workflow_tools()
+                ] + self._get_run_workflow_tools() + self._safe_mcp_tools()
                 exploit_prompt = (
                     "You are ExploitAgent — ScopeForge's falsifiable vulnerability verifier.\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
@@ -2836,6 +2890,7 @@ class MultiAgentSecOpsOrchestrator:
                     "3. Never claim CONFIRMED without an observed differential and passing ProofGate evidence.\n"
                     "Prefix your final response with '### [ExploitAgent] Falsifiable Verification & PoC Runner'."
                 )
+                exploit_prompt += "\n" + self.skill_mgr.get_prompt_instructions(str(last_message))
                 a2a_msg = self.a2a_bus.send(
                     sender="ExploitAgent",
                     recipient="ReportAgent",
@@ -3073,6 +3128,7 @@ class MultiAgentSecOpsOrchestrator:
                     "3. Format diffs, code changes, and execution results clearly in markdown.\n"
                     "4. Prefix your final comprehensive response with '### [DevAgent] Code Workspace & Developer Operations'."
                 )
+                dev_prompt += "\n" + self.skill_mgr.get_prompt_instructions(str(last_message))
                 a2a_msg = self.a2a_bus.send(
                     sender="DevAgent",
                     recipient="Supervisor",
@@ -3141,7 +3197,13 @@ class MultiAgentSecOpsOrchestrator:
                                 pass
                             self.mcp.registry.add_server(s_name, s_cmd)
                             self.mcp.enable_server(s_name)
-                            output = f"✓ **Added & Enabled MCP Server:** `{s_name}` (`{s_cmd}`)"
+                            _disc = self.mcp.refresh(s_name)
+                            output = (
+                                f"✓ **Added & Enabled MCP Server:** `{s_name}` (`{s_cmd}`) — "
+                                f"{int(_disc.get('tools') or 0)} tool(s) discovered"
+                                + (f"; discovery error: {_disc['error']}" if _disc.get("error") else "")
+                                + " (callable from the next turn)"
+                            )
                         except Exception as e:
                             output = f"❌ Error adding MCP server: {e}"
                     else:
@@ -3276,6 +3338,16 @@ class MultiAgentSecOpsOrchestrator:
         persist_run: bool = True,
     ) -> AgentState:
         """Execute the LangGraph multi-agent pipeline bound to SecurityRuntimeContext and RunStore."""
+        # SessionStart hooks fire once per orchestrator (session); output is
+        # injected into every node's engagement summary.
+        if not getattr(self, "_hooks_started", False):
+            self._hooks_started = True
+            _ss = run_hooks("SessionStart", {
+                "cwd": str(Path.cwd()), "mode": mode,
+                "run_id": getattr(self.session, "run_id", None),
+            }, getattr(self, "hook_entries", {}) or {})
+            if _ss.outputs:
+                self._hook_session_context = "\n".join(_ss.outputs)[:3000]
         gate = self.pipeline.get_scope_gate()
         active_run_id: Optional[str] = run_id or self.session.run_id
 
@@ -3402,4 +3474,12 @@ class MultiAgentSecOpsOrchestrator:
 
             return final_state
         finally:
+            # Stop hooks fire at end of every turn (Claude Code "Stop" semantics).
+            try:
+                run_hooks("Stop", {
+                    "cwd": str(Path.cwd()), "mode": mode,
+                    "run_id": getattr(self.session, "run_id", None),
+                }, getattr(self, "hook_entries", {}) or {})
+            except Exception:
+                pass
             _stream_callback_var.reset(tok)

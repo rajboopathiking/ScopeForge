@@ -594,6 +594,10 @@ class ScopeForgeTUIApp(App):
                         for s in installed:
                             self.skill_mgr.activate_skill(s)
                         chat.add_agent_message("Supervisor", f"✓ {msg}\n\nSkills are activated! Type `/skill list` to view all skills or `/skill <name>` to toggle.")
+                        try:
+                            self.query_one(SidebarWidget).update_skills_panel()
+                        except Exception:
+                            pass
                     else:
                         chat.add_agent_message("Supervisor", f"❌ Skill installation failed: {msg}")
                 else:
@@ -710,6 +714,10 @@ class ScopeForgeTUIApp(App):
                 servers = self.mcp.list_servers()
                 s_list = "\n".join(f"- **{s['name']}**: {'[ENABLED]' if s['enabled'] else '[DISABLED]'} (`{s['command']}`)" for s in servers)
                 chat.add_agent_message("Supervisor", f"🔌 **Model Context Protocol (MCP) Servers:**\n\n{s_list}\n\n*Commands: `/mcp add <name> <cmd>`, `/mcp remove <name>`, `/mcp enable <name>`, `/mcp disable <name>`, `/mcp tools`*")
+            try:
+                self.query_one(SidebarWidget).update_mcp_panel()
+            except Exception:
+                pass
 
         elif action in ("/search", "/web", "/google"):
             query_str = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
@@ -939,7 +947,7 @@ class ScopeForgeTUIApp(App):
                 f"- **Primary Target**: `{self.current_scope[0] if self.current_scope else 'None'}`\n"
                 f"- **Agent Team**: `Supervisor`, `ReconAgent`, `AuditAgent`, `ExploitAgent`, `ReportAgent`\n"
                 f"- **A2A Bus**: Online ({len(self.a2a_bus.messages)} events recorded)\n"
-                f"- **MCP Servers**: `{len(self.mcp.list_servers())}` connected\n"
+                f"- **MCP Servers**: `{sum(1 for s in self.mcp.list_servers() if s['enabled'])}/{len(self.mcp.list_servers())}` enabled\n"
                 f"- **Skills Discovered**: `{len(self.skill_mgr.list_skills())}`\n"
             )
             chat.add_agent_message("Supervisor", status_text)
@@ -1121,7 +1129,7 @@ class ScopeForgeTUIApp(App):
                 f"- **Execution Mode**: `{self.sec_mode.upper()}` (ScopeGate Enforced)\n"
                 f"- **Authorized Scopes**: `{', '.join(self.current_scope)}`\n"
                 f"- **Discovered Skills**: `{len(self.skill_mgr.list_skills())}` skills loaded\n"
-                f"- **MCP Servers**: `{len(self.mcp.list_servers())}` configured\n"
+                f"- **MCP Servers**: `{sum(1 for s in self.mcp.list_servers() if s['enabled'])}/{len(self.mcp.list_servers())}` enabled (registered)\n"
                 f"- **RAG Store**: LlamaIndex online (`{len(self.rag.documents)}` chunks)\n"
                 f"- **Audit Logging**: `.scopeforge/audit.jsonl` active (tamper-evident SHA-256 chain)\n"
                 "- **Overall Health**: ✅ All systems nominal and ready for operations."
