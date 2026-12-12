@@ -109,15 +109,56 @@ class HarnessSession:
             self.sync_policy_to_run(self.run_id, pipeline, session_mode=mode)
         return self.run_id
 
+    def _switch_store(self, root: Path) -> None:
+        self.store_root = Path(root)
+        self.store = RunStore(self.store_root)
+
+    def _global_fallback_root(self) -> Optional[Path]:
+        """Global ~/.scopeforge root when it holds runs (resume-from-anywhere)."""
+        global_root = Path.home() / ".scopeforge"
+        try:
+            if global_root.resolve() == self.store_root.resolve():
+                return None
+        except Exception:
+            pass
+        try:
+            if RunStore(global_root).list_runs():
+                return global_root
+        except Exception:
+            return None
+        return None
+
     def select_resume_target(self, requested: str | bool | None = None) -> str:
-        """Resolve an explicit run_id or pick the most recently updated run."""
+        """Resolve an explicit run_id or pick the most recently updated run.
+
+        Falls back to the global ~/.scopeforge store when the current
+        (project) store has no matching run, so `--resume` works from any
+        directory — not just the one where the session was created.
+        """
         if isinstance(requested, str) and requested.strip() and requested.strip().lower() != "latest":
             rid = requested.strip()
-            self.store.get_run(rid)
-            self.run_id = rid
-            return rid
+            try:
+                self.store.get_run(rid)
+                self.run_id = rid
+                return rid
+            except ValidationError:
+                global_root = self._global_fallback_root()
+                if global_root is not None:
+                    try:
+                        RunStore(global_root).get_run(rid)
+                    except ValidationError:
+                        raise
+                    self._switch_store(global_root)
+                    self.run_id = rid
+                    return rid
+                raise
 
         runs = self.store.list_runs()
+        if not runs:
+            global_root = self._global_fallback_root()
+            if global_root is not None:
+                self._switch_store(global_root)
+                runs = self.store.list_runs()
         if not runs:
             raise ValidationError("No previous runs found to resume in RunStore.")
         runs.sort(

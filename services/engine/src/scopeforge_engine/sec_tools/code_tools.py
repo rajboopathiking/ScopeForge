@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -119,6 +120,51 @@ def _rewind_snapshot(path: Path) -> None:
         pass
 
 
+def _verify_python_file(path: Path) -> Dict[str, Any]:
+    """Compile + import-smoke a just-written .py file (subprocess, timeout-guarded).
+
+    Appended to edit/write results so API hallucinations (e.g. calling a
+    nonexistent framework method at import time) surface in the SAME turn
+    instead of a false "finished and tested" claim. Never raises.
+    """
+    if path.suffix != ".py":
+        return {"checked": False, "reason": "not a python file"}
+    try:
+        env = clean_env(preserve_workspace_env=True)
+    except Exception:
+        env = None
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "py_compile", str(path)],
+            capture_output=True, text=True, timeout=20,
+            cwd=str(path.parent), env=env)
+        if r.returncode != 0:
+            return {"checked": True, "ok": False, "stage": "compile",
+                    "error": (r.stderr or r.stdout or "")[:600]}
+    except Exception as exc:
+        return {"checked": True, "ok": False, "stage": "compile", "error": str(exc)[:300]}
+    smoke = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('sf_verify_mod', sys.argv[1])\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", smoke, str(path)],
+            capture_output=True, text=True, timeout=15,
+            cwd=str(path.parent), env=env)
+        if r.returncode != 0:
+            return {"checked": True, "ok": False, "stage": "import",
+                    "error": (r.stderr or "")[-800:]}
+    except subprocess.TimeoutExpired:
+        return {"checked": True, "ok": None, "stage": "import",
+                "error": "import timed out after 15s (possible server/side-effect at import time)"}
+    except Exception as exc:
+        return {"checked": True, "ok": False, "stage": "import", "error": str(exc)[:300]}
+    return {"checked": True, "ok": True}
+
+
 @tool
 def view_file(file_path: str, start_line: int = 1, end_line: int = 100) -> str:
     """View the contents of a local file with line numbers and paging metadata.
@@ -214,12 +260,21 @@ def edit_file(
 
         first_idx = new_data.find(replacement_content)
         start_ln = new_data[:first_idx].count("\n") + 1 if first_idx >= 0 else 1
+        verification = _verify_python_file(path)
+        message = f"Successfully replaced {count_applied} occurrence(s)."
+        if verification.get("checked") and verification.get("ok") is False:
+            message += (
+                f" VERIFICATION FAILED at {verification.get('stage')} stage — "
+                "do NOT claim completion; fix the file now. "
+                f"Error: {verification.get('error', '')[:400]}"
+            )
         return json.dumps({
             "status": "SUCCESS",
             "file": str(path),
             "replacements": count_applied,
             "first_line": start_ln,
-            "message": f"Successfully replaced {count_applied} occurrence(s).",
+            "verification": verification,
+            "message": message,
         }, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Failed editing file: {e}"})
@@ -264,6 +319,8 @@ def write_file(
         _record_ctx_read(path)
 
         total_bytes = path.stat().st_size
+        is_complete = chunk_index + 1 >= total_chunks
+        verification = _verify_python_file(path) if (is_complete and file_mode == "w") else {"checked": False, "reason": "partial chunked write"}
         return json.dumps({
             "status": "SUCCESS",
             "file": str(path),
@@ -272,7 +329,8 @@ def write_file(
             "total_file_bytes": total_bytes,
             "chunk_index": chunk_index,
             "total_chunks": total_chunks,
-            "is_complete": chunk_index + 1 >= total_chunks,
+            "is_complete": is_complete,
+            "verification": verification,
         }, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Failed writing file: {e}"})
