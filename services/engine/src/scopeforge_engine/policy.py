@@ -156,6 +156,28 @@ BLOCKED_NETWORKS = [
 METADATA_IPS = {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
 
 
+def is_loopback_literal(host: str) -> bool:
+    """True only for literal loopback targets: 'localhost' or a loopback IP.
+
+    Deliberately strict: hostnames that merely *resolve* to loopback, and
+    RFC1918/link-local addresses, are NOT loopback literals. Used for the
+    live-mode dev exemption (agent testing its own local dev server).
+    """
+    clean = (host or "").strip().lower()
+    if clean.startswith("[") and "]" in clean:
+        clean = clean[1:clean.index("]")]
+    else:
+        clean = clean.strip("[]")
+    if clean.count(":") == 1:  # host:port (v4/hostname form)
+        clean = clean.split(":")[0]
+    if clean == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
 def check_addresses(ips: list[str], rule_allows_private: bool) -> tuple[bool, str]:
     for raw in ips:
         if raw in METADATA_IPS:
@@ -325,7 +347,17 @@ def decide(
                 target = canonicalize_url(hop)
             except ValueError as exc:
                 return deny(f"hop rejected ({hop}): {exc}")
-            ok, why = decide_asset(target, policy.include, policy.exclude)
+            # Dev-loopback exemption: live mode + empty scope + literal loopback
+            # host (agent testing its own local dev server). Scoped engagements
+            # are unaffected; DNS-resolved-to-loopback hostnames are not exempt.
+            loopback_dev = (
+                policy.mode == "live" and not policy.include and not policy.exclude
+                and is_loopback_literal(target.host)
+            )
+            if loopback_dev:
+                ok, why = True, "loopback dev exemption (live mode, empty scope)"
+            else:
+                ok, why = decide_asset(target, policy.include, policy.exclude)
             if not ok:
                 return deny(f"hop {target.origin}{target.path}: {why}")
             reasons.append(f"hop {target.host}: {why}")
@@ -335,7 +367,7 @@ def decide(
                 ips = resolver(target.host)
             except OSError as exc:
                 return deny(f"DNS failure for {target.host}: {exc}")
-            ok_ip, why_ip = check_addresses(ips, private_allowed)
+            ok_ip, why_ip = check_addresses(ips, private_allowed or loopback_dev)
             if not ok_ip:
                 return deny(f"hop {target.host}: {why_ip}")
             resolved_ips[target.host] = list(ips)

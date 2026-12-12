@@ -2,7 +2,7 @@
 
 > Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
 
-**Version:** `1.1.2`  
+**Version:** `1.1.3`  
 **Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
 **License:** Apache-2.0  
 **Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)
@@ -109,7 +109,7 @@ Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25
 
 ## Documentation Index
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps E1–E7; `v1.0.0` stable: classifier auto-mode, /rewind, worktrees, background bash, MCP depth; `v0.1.33` hooks + Tier-0 + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes)
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.1.3` loopback dev testing + bg lifecycle + search honesty; `v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps E1–E7; `v1.0.0` stable: classifier auto-mode, /rewind, worktrees, background bash, MCP depth; `v0.1.33` hooks + Tier-0 + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes)
 - **[docs/README.md](docs/README.md)** — Full documentation map
 - **[docs/setup.md](docs/setup.md)** — Prerequisites, layout, labs (`labs/tenancy-demo`), troubleshooting
 - **[docs/cybersecurity_harness_comparison.md](docs/cybersecurity_harness_comparison.md)** — Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks
