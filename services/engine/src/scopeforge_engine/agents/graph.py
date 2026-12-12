@@ -4,8 +4,10 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
+import hashlib
 import html
 import json
+import os
 import re
 import secrets
 import shutil
@@ -2220,6 +2222,39 @@ class MultiAgentSecOpsOrchestrator:
         cb = _stream_callback_var.get()
         total_usage = {"input_tokens": 0, "output_tokens": 0}
 
+        # -- Execution slices (Phase 2): max_iterations is the slice size;
+        # the loop continues across slices until the per-turn ceiling
+        # (SCOPEFORGE_MAX_ITERATIONS_PER_TURN, default 200) or the model
+        # stops emitting tool calls. Pending tool calls are never discarded
+        # at slice boundaries; a checkpoint event is recorded per slice.
+        _slice_size = max(1, int(max_iterations or 25))
+        try:
+            import os as _os_env
+
+            _ceiling_env = int(_os_env.environ.get("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", "200") or 200)
+        except (TypeError, ValueError):
+            _ceiling_env = 200
+        turn_ceiling = max(_slice_size, min(_ceiling_env, 10000))
+        _slices_done = [0]
+        _checkpointed_at: set = set()
+        _call_counts: Dict[str, int] = {}
+        _warned_hashes: set = set()
+        _loop_guard_stop = False
+
+        def _slice_checkpoint(it: int) -> None:
+            _slices_done[0] += 1
+            _rid = state.get("run_id") or getattr(self.session, "run_id", None)
+            if _rid:
+                try:
+                    self.run_store.append_event(_rid, {
+                        "method": "checkpoint.slice",
+                        "params": {"agent": agent_name, "iteration": it,
+                                   "slice": _slices_done[0], "turn_ceiling": turn_ceiling},
+                    })
+                    self.run_store.checkpoint(_rid)
+                except Exception:
+                    pass
+
         try:
             current_msgs = list(prompt_msgs)
             iteration = 0
@@ -2227,7 +2262,10 @@ class MultiAgentSecOpsOrchestrator:
             response = AIMessage(content="")
             native_tools_supported = True
 
-            while iteration < max_iterations:
+            while iteration < turn_ceiling:
+                if iteration > 0 and iteration % _slice_size == 0 and iteration not in _checkpointed_at:
+                    _checkpointed_at.add(iteration)
+                    _slice_checkpoint(iteration)
                 current_msgs = await self._compact_messages_with_llm(
                     chat_model,
                     current_msgs,
@@ -2452,7 +2490,7 @@ class MultiAgentSecOpsOrchestrator:
                         not _goal_looks_conversational
                         and _task_needs_exec and _tool_msgs_so_far == 0
                         and (_claims_success or len(content_str) > 400)
-                        and forced_exec_retries < 4 and iteration < max_iterations - 1
+                        and forced_exec_retries < 4 and iteration < turn_ceiling - 1
                     )
                     # ── Fabricated-completion guard (general operational goals) ───────────
                     # The goal is operational (port scan/nmap/recon/…), NO tool has run yet,
@@ -2464,7 +2502,7 @@ class MultiAgentSecOpsOrchestrator:
                         and _tool_msgs_so_far == 0
                         and _goal_is_op
                         and _claims_execution(content_str)
-                        and forced_exec_retries < 4 and iteration < max_iterations - 1
+                        and forced_exec_retries < 4 and iteration < turn_ceiling - 1
                     )
                     if _is_planning_only or _is_hallucinated_exec or _is_fabricated_completion:
                         # Inject a continuation prompt to push from planning → acting
@@ -2506,6 +2544,7 @@ class MultiAgentSecOpsOrchestrator:
                 current_msgs.append(iter_resp)
 
                 parsed_calls = []
+                tc_hashes = []
                 for tc in tool_calls:
                     tc_name = tc.get("name", "")
                     tc_args = tc.get("args", {})
@@ -2516,6 +2555,10 @@ class MultiAgentSecOpsOrchestrator:
                             tc_args = {}
                     tc_id = tc.get("id") or f"call_{tc_name}_{iteration}"
                     parsed_calls.append((tc_name, tc_args, tc_id))
+                    _h = hashlib.sha256(json.dumps(
+                        {"t": tc_name, "a": tc_args}, sort_keys=True, default=str).encode()).hexdigest()
+                    _call_counts[_h] = _call_counts.get(_h, 0) + 1
+                    tc_hashes.append((_h, tc_name))
                     if cb:
                         cb(agent_name.lower(), json.dumps({"__type__": "tool_call", "name": tc_name, "args": tc_args}))
 
@@ -2553,10 +2596,32 @@ class MultiAgentSecOpsOrchestrator:
                         await asyncio.sleep(0.01)
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
 
+                # Loop guard: warn at 3 identical calls, stop at 6.
+                _warn_now = []
+                for _h, _tn in tc_hashes:
+                    _c = _call_counts.get(_h, 0)
+                    if _c >= 6:
+                        _loop_guard_stop = True
+                    elif _c >= 3 and _h not in _warned_hashes:
+                        _warned_hashes.add(_h)
+                        _warn_now.append(_tn)
+                if _warn_now:
+                    current_msgs.append(HumanMessage(content=(
+                        f"[LoopGuard] You have called {', '.join(sorted(set(_warn_now)))} with identical "
+                        "arguments repeatedly. Vary your approach or finish with a summary — "
+                        "identical retries will be stopped."
+                    )))
                 response = iter_resp
+                if _loop_guard_stop:
+                    response = AIMessage(content=(
+                        "🛑 **Stopped: repeated identical tool calls detected (loop guard).** "
+                        "The same tool + arguments were invoked ≥6 times without progress. "
+                        "Summarize what was accomplished and what remains instead of retrying."
+                    ))
+                    break
 
-            # Synthesis safeguard for multi-step workflows or iteration limits
-            if (iteration >= max_iterations and getattr(response, "tool_calls", None)) or (
+            # Synthesis safeguard for multi-step workflows or turn-ceiling limits
+            if (iteration >= turn_ceiling and getattr(response, "tool_calls", None)) or (
                 not str(getattr(response, "content", "") or "").strip() and iteration > 0
             ):
                 synth_msgs = _compact_context(list(current_msgs), max_messages=16)
@@ -2929,6 +2994,15 @@ class MultiAgentSecOpsOrchestrator:
         else:
             response.content = clean_res
 
+        try:
+            total_usage.update({
+                "iterations": int(iteration),
+                "slices": int(_slices_done[0]),
+                "turn_ceiling": int(turn_ceiling),
+                "loop_guard_stopped": bool(_loop_guard_stop),
+            })
+        except Exception:
+            pass
         response = self.pipeline.run_after_llm(response, {"agent": agent_name.capitalize()})
         return {
             "active_agent": agent_name.lower(),
