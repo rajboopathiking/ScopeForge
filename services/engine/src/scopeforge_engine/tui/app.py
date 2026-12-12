@@ -962,7 +962,7 @@ class ScopeForgeTUIApp(App):
                     if target not in self.current_scope:
                         self.current_scope.append(target)
                     if self.run_id:
-                        self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                        self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
                     chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Added `{target}` to authorized scope targets.")
                     self._sync_header()
                 except ValueError as exc:
@@ -974,7 +974,7 @@ class ScopeForgeTUIApp(App):
                     gate.remove_scope(target)
                 self.current_scope = [s for s in self.current_scope if s != target]
                 if self.run_id:
-                    self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                    self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
                 chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Removed `{target}` from authorized scope targets.")
                 self._sync_header()
             else:

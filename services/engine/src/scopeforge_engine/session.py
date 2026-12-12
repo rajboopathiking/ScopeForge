@@ -175,11 +175,24 @@ class HarnessSession:
         pipeline: MiddlewarePipeline,
         *,
         session_mode: Optional[str] = None,
+        included_assets: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Persist current ScopeGate rules/mode into engagement.json + run-state.json."""
+        """Persist current ScopeGate rules/mode into engagement.json + run-state.json.
+
+        Without a ScopeGate in the pipeline (post-removal default), the
+        caller's ``session_mode``/``included_assets`` are persisted directly
+        so resume still restores mode and scope display state.
+        """
         gate = pipeline.get_scope_gate()
         if gate is None:
-            return self.store.get_engagement(run_id)
+            eff_mode = (session_mode or "plan").lower()
+            canon_mode = canonical_run_mode(eff_mode)
+            patch: Dict[str, Any] = {"mode": canon_mode, "session_mode": eff_mode}
+            if included_assets is not None:
+                patch["included_assets"] = list(included_assets)
+            updated_eng = self.store.set_engagement(run_id, patch)
+            self.store.update_run(run_id, mode=canon_mode, session_mode=eff_mode)
+            return updated_eng
 
         eff_mode = (session_mode or gate.mode or "plan").lower()
         canon_mode = canonical_run_mode(eff_mode)
@@ -275,6 +288,13 @@ class HarnessSession:
         else:
             pipeline.set_mode(eff_mode)
             scopes = list(cli_scope or eng.get("included_assets", []) or [])
+            if cli_mode:
+                # Mirror the gate branch: an explicit --mode override on
+                # resume persists (without wiping stored scope assets).
+                self.sync_policy_to_run(
+                    run_id, pipeline, session_mode=eff_mode,
+                    included_assets=list(cli_scope) if cli_scope else None,
+                )
 
         return eff_mode, scopes
 
@@ -1006,7 +1026,10 @@ def execute_workflow_command(
                 pol = session.import_policy_file(rid, args[1], pipeline)
                 gate = pipeline.get_scope_gate()
                 out["mode"] = pol.mode
-                out["scope"] = sorted(gate.authorized_scopes) if gate else []
+                out["scope"] = (
+                    sorted(gate.authorized_scopes) if gate
+                    else [r.host for r in pol.include if getattr(r, "host", "")]
+                )
                 out["markdown"] = (
                     f"✓ Imported policy `{pol.program_name}` into run `{rid}`\n"
                     f"- **Mode:** `{pol.mode.upper()}`\n"

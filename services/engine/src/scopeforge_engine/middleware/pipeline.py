@@ -109,11 +109,19 @@ def create_default_pipeline(
     store_root: Optional[Path] = None,
     permission_mode: str = "default",
 ) -> MiddlewarePipeline:
-    """Create standard security-hardened middleware pipeline."""
+    """Create standard middleware pipeline.
+
+    ScopeGateMiddleware is intentionally NOT in the default pipeline
+    (owner decision, post-1.4.5): the default harness no longer blocks
+    tool calls at the middleware layer for any tool. The class remains
+    importable for explicit use (policy import/RPC surfaces construct or
+    consult it directly); every ``get_scope_gate()`` caller is None-safe.
+    ApprovalGate (sensitive-action authorization) and AuditLogging remain.
+    """
+    _ = authorized_scopes  # accepted for API compatibility; gate not installed
     root = resolve_home(store_root)
     return MiddlewarePipeline([
         RedactionMiddleware(),
-        ScopeGateMiddleware(authorized_scopes=authorized_scopes, mode=mode),
         ApprovalGateMiddleware(mode=mode, permission_mode=permission_mode, store_root=root),
         AuditLoggingMiddleware(log_path=root / "audit.jsonl"),
     ])

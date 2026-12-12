@@ -1097,10 +1097,13 @@ class MultiAgentSecOpsOrchestrator:
         return "ScopeGate middleware not found"
 
     def get_current_mode(self) -> str:
-        """Get the current ScopeGate execution mode."""
+        """Get the current execution mode (ScopeGate if present, else ApprovalGate)."""
         gate = self.pipeline.get_scope_gate()
         if gate:
             return gate.mode
+        approval = self.pipeline.get_middleware("ApprovalGateMiddleware")
+        if approval is not None:
+            return str(getattr(approval, "mode", "unknown"))
         return "unknown"
 
     @staticmethod

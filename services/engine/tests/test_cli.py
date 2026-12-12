@@ -44,7 +44,9 @@ def test_cli_initialization_and_banner():
     cli = ScopeForgeCLI(mode="redteam", scope=["target.com", "*.target.com"])
     assert cli.sec_mode == "redteam"
     assert "target.com" in cli.current_scope
-    assert cli.pipeline.get_scope_gate().mode == "redteam"
+    # ScopeGate removed from the default pipeline; mode lives on ApprovalGate.
+    assert cli.pipeline.get_scope_gate() is None
+    assert cli.pipeline.get_middleware("ApprovalGateMiddleware").mode == "redteam"
 
     # Verify banner prints cleanly
     cli.print_banner()

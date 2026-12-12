@@ -1013,7 +1013,7 @@ class ScopeForgeCLI:
                         gate.remove_scope(target)
                     self.current_scope = [s for s in self.current_scope if s != target]
                     if self.run_id:
-                        self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                        self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
                     self.console.print(f"[dim green]✓ Removed target from authorized scopes:[/] [bold yellow]{target}[/]")
                 else:
                     target = args[1].strip() if (sub == "add" and len(args) > 1) else args[0].strip()
@@ -1023,7 +1023,7 @@ class ScopeForgeCLI:
                         if target not in self.current_scope:
                             self.current_scope.append(target)
                         if self.run_id:
-                            self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode)
+                            self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
                         self.console.print(f"[dim green]✓ Added target to authorized scopes:[/] [bold yellow]{target}[/]")
                     except ValueError as exc:
                         self.console.print(f"[bold red]✗ Rejected scope:[/] {exc}")

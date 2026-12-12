@@ -839,14 +839,19 @@ def test_dynamic_scopegate_and_config_loader(tmp_path):
     assert loaded.mode == "live"
     assert "test.local" in loaded.scopes
 
-    # 3. Test Pipeline and Orchestrator ScopeGate helpers
+    # 3. Test Pipeline and Orchestrator mode helpers
+    # ScopeGate is removed from the default pipeline (owner decision):
+    # mode is tracked by ApprovalGate and get_scope_gate() returns None.
     pipeline = create_default_pipeline(mode="plan")
     gate = pipeline.get_scope_gate()
-    assert isinstance(gate, ScopeGateMiddleware)
-    assert gate.mode == "plan"
+    assert gate is None
+
+    approval = pipeline.get_middleware("ApprovalGateMiddleware")
+    assert approval is not None
+    assert approval.mode == "plan"
 
     pipeline.set_mode("artifacts")
-    assert gate.mode == "artifacts"
+    assert approval.mode == "artifacts"
 
     orchestrator = MultiAgentSecOpsOrchestrator(pipeline=pipeline)
     assert orchestrator.get_current_mode() == "artifacts"
@@ -855,8 +860,7 @@ def test_dynamic_scopegate_and_config_loader(tmp_path):
     assert orchestrator.get_current_mode() == "live"
 
     msg = orchestrator.add_authorized_scope("staging.internal.net")
-    assert "staging.internal.net" in msg
-    assert "staging.internal.net" in gate.authorized_scopes
+    assert "not found" in msg
 
     # Fail-closed default allowlist: empty until explicitly configured
     default_gate = ScopeGateMiddleware()

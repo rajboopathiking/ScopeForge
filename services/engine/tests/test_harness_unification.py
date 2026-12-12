@@ -172,9 +172,10 @@ async def test_cli_resume_and_cross_surface_server_run_interop(tmp_path: Path, m
     cli_ext = ScopeForgeCLI(resume=ext_rid, store_root=iso)
     assert cli_ext.run_id == ext_rid
     assert cli_ext.sec_mode == "live"
-    gate = cli_ext.pipeline.get_scope_gate()
-    assert gate is not None
-    assert "127.0.0.1" in gate.authorized_scopes
+    # ScopeGate removed from the default pipeline; resumed scope is
+    # surfaced through the CLI's own current_scope tracking instead.
+    assert cli_ext.pipeline.get_scope_gate() is None
+    assert "http://127.0.0.1:9001" in cli_ext.current_scope
 
     # 5. Textual TUI resume restores mode, scope, findings, and chat history
     app = ScopeForgeTUIApp(resume=rid, store_root=iso)
@@ -243,15 +244,14 @@ def test_end_to_end_plan_workflow_policy_poc_proofgate_report_and_export(tmp_pat
     # Run falsifiable_poc_runner bound to SecurityRuntimeContext(run_store, run_id)
     from scopeforge_engine.sec_tools.runtime import SecurityRuntimeContext, use_security_context
 
-    gate = cli.pipeline.get_scope_gate()
     eng = cli.session_mgr.store.get_engagement("run_0001")
-    from scopeforge_engine.policy import policy_from_engagement
+    from scopeforge_engine.policy import ApprovalLedger, BudgetTracker, policy_from_engagement
 
     ctx = SecurityRuntimeContext(
         mode="live",
         policy=policy_from_engagement(eng),
-        budgets=gate.budgets,
-        approvals=gate.approvals,
+        budgets=BudgetTracker(),
+        approvals=ApprovalLedger(),
         workspace=tmp_path,
         run_store=cli.session_mgr.store,
         run_id="run_0001",
