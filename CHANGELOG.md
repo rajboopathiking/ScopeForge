@@ -2,6 +2,15 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.1] — 2026-12-12
+
+### Essentials: Structured Subagent Results, Run Liveness, One-Shot LSP Diagnostics
+- **Structured subagent results (`agents/graph.py`)**: `_run_subagent_async(..., structured=True)` returns `{status, output, error, tokens, evidence_refs}` (evidence refs extracted from output; tokens from the subagent loop's usage). `spawn_subagents` now emits structured per-task entries (status/output/tokens/evidence_refs/error) with per-task error isolation — one failing task no longer fails the batch. Default text API (`invoke_subagent`) unchanged for compatibility; patched fakes without the new kwarg fall back gracefully. Loop-guard hashes and structured spawn share the canonical args hash.
+- **Run liveness sidecars (`store.py`, `session.py`, `server.py`)**: each run writes `live.json` (pid/pgid/start-epoch identity anchor/heartbeat/surface) at ensure/bind and every `record_turn`. `run_liveness()` distinguishes running (pid alive + start-time identity match) from stale (dead or pid-reused) and paused/cancelled/closed precedence; surfaced in `list_runs_summary` (`liveness` field), `/run list|status`, and RPC `run.status`. Additive only — legacy stores without sidecars read as `unknown` where status claims active.
+- **One-shot LSP diagnostics (`tools.py`, `artifact_tools.py`)**: pyright/ruff/tsc manifests (R0, JSON/text parsers, network-denied via `ConstrainedToolWrapper`) behind new `lsp_diagnostics` tool — pyright→ruff fallback for Python, tsc for TS/JS; missing binaries degrade to `{available: false, errors}` with no downloads. Diagnostics are leads only (never ProofGate-confirmed). `trace_code_symbols` enriched with `uri` (file://), `col`, and `kind` on definitions and references.
+- **Tests**: 11 new tests (`test_1_4_1.py`) — structured spawn/error shapes + text compat, liveness lifecycle (running→stale→paused precedence, start-identity preservation), canned pyright/ruff/tsc parser shapes, graceful-absent diagnostics, trace enrichment, MCP inventory summary cap, cumulative-stream dedupe, nmap text parsing. Full suite: **316 Python + 38 TS green**.
+- **Session-stability fixes (from live transcripts)**: `list_mcp_servers` is summary-only now (per-server tool counts + capped name samples — a 300-tool server previously dumped ~260k chars into context and poisoned the loop); cumulative-stream gateways are deduped at the loop (delta computation + chunk-content rewrite at all three streaming sites, so display *and* merged final content stay correct); `recon_port_scan` socket probes include well-known service names and `use_nmap` parses `-sV` text into structured `open_ports`/`ports` entries (service + product/version) alongside raw stdout.
+
 ## [1.4.0] — 2026-12-12
 
 ### Production Orchestration: Execution Budgets, Approval History, Stress Suite

@@ -351,7 +351,7 @@ class ScopeForgeCLI:
         self.pending_agent: Optional[str] = None
         self._current_task: Optional[asyncio.Task] = None
         self.store_root = resolve_home(store_root)
-        self.session_mgr = HarnessSession(store_root=self.store_root, run_id=run_id)
+        self.session_mgr = HarnessSession(store_root=self.store_root, run_id=run_id, surface="cli")
         self.run_id: Optional[str] = run_id
 
         # 1. Initialize Subsystems

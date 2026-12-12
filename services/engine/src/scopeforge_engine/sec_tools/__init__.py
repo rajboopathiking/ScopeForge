@@ -2,6 +2,7 @@
 from .artifact_tools import (
     ALL_ARTIFACT_TOOLS,
     diff_security_evidence,
+    lsp_diagnostics,
     map_attack_surface,
     parse_security_artifact,
     trace_code_symbols,
@@ -77,6 +78,7 @@ __all__ = [
     "diff_security_evidence",
     "verify_finding_proof",
     "map_attack_surface",
+    "lsp_diagnostics",
     "trace_code_symbols",
     "bash_cli",
     "ask_user_question",

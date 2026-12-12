@@ -319,6 +319,42 @@ NMAP_MANIFEST = ToolManifest(
     allow_positional=True,
 )
 
+PYRIGHT_MANIFEST = ToolManifest(
+    name="pyright",
+    description="Pyright type checker one-shot diagnostics (JSON output, no network)",
+    executable="pyright",
+    allowed_args=("--outputjson", "--level", "-p", "--pythonversion"),
+    risk_class="R0",
+    output_parser="json",
+    timeout_s=90.0,
+    egress_needs=(),
+    allow_positional=True,
+)
+
+RUFF_MANIFEST = ToolManifest(
+    name="ruff",
+    description="Ruff linter one-shot diagnostics (JSON output, no network)",
+    executable="ruff",
+    allowed_args=("check", "--output-format", "--quiet", "--exit-zero", "--select"),
+    risk_class="R0",
+    output_parser="json",
+    timeout_s=45.0,
+    egress_needs=(),
+    allow_positional=True,
+)
+
+TSC_MANIFEST = ToolManifest(
+    name="tsc",
+    description="TypeScript compiler one-shot diagnostics (noEmit, no network)",
+    executable="tsc",
+    allowed_args=("--noEmit", "--skipLibCheck", "--pretty"),
+    risk_class="R0",
+    output_parser="text",
+    timeout_s=90.0,
+    egress_needs=(),
+    allow_positional=True,
+)
+
 BUILTIN_MANIFESTS: dict[str, ToolManifest] = {
     m.name: m
     for m in (
@@ -328,5 +364,8 @@ BUILTIN_MANIFESTS: dict[str, ToolManifest] = {
         GITLEAKS_MANIFEST,
         TRIVY_MANIFEST,
         NMAP_MANIFEST,
+        PYRIGHT_MANIFEST,
+        RUFF_MANIFEST,
+        TSC_MANIFEST,
     )
 }

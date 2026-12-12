@@ -23,7 +23,7 @@ from .proof_gate import evaluate as proof_gate_evaluate
 from .proof_gate import gate_result_transition
 from .reports import render_closeout, render_finding_report
 from .runs import CASE_RESULTS, RunStore, ValidationError
-from .store import read_jsonl, resolve_home, utcnow
+from .store import read_jsonl, resolve_home, run_liveness as _run_liveness, utcnow
 
 CANONICAL_MODES = ("plan", "artifacts", "live")
 
@@ -69,10 +69,19 @@ def _extract_evidence_ids(text: str) -> List[str]:
 class HarnessSession:
     """Authoritative RunStore + EvidenceVault session lifecycle manager."""
 
-    def __init__(self, store_root: str | Path | None = None, run_id: Optional[str] = None) -> None:
+    def __init__(self, store_root: str | Path | None = None, run_id: Optional[str] = None,
+                 surface: str = "python") -> None:
         self.store_root = resolve_home(store_root)
         self.store = RunStore(self.store_root)
         self.run_id: Optional[str] = run_id
+        self.surface = surface
+        if self.run_id:
+            try:
+                from .store import write_live
+
+                write_live(self.store_root, self.run_id, self.surface)
+            except Exception:
+                pass
 
     def ensure_run(
         self,
@@ -105,6 +114,12 @@ class HarnessSession:
         }
         run = self.store.create_run(mode=canon_mode, engagement=eng)
         self.run_id = run["run_id"]
+        try:
+            from .store import write_live
+
+            write_live(self.store_root, self.run_id, self.surface)
+        except Exception:
+            pass
         if pipeline is not None:
             self.sync_policy_to_run(self.run_id, pipeline, session_mode=mode)
         return self.run_id
@@ -302,6 +317,12 @@ class HarnessSession:
         forced_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Persist one full orchestrator turn (events, usage, audit, and run-state)."""
+        try:
+            from .store import write_live
+
+            write_live(self.store_root, run_id, self.surface)
+        except Exception:
+            pass
         self.store.get_run(run_id)
         canon_mode = canonical_run_mode(mode)
         seq = self._next_seq(run_id)
@@ -522,6 +543,7 @@ class HarnessSession:
                     "run_id": rid,
                     "mode": eng.get("session_mode") or run.get("mode", "plan"),
                     "status": run.get("status", "draft"),
+                    "liveness": _run_liveness(self.store_root, rid, run),
                     "stage": run.get("stage", "scope"),
                     "updated_at": run.get("updated_at") or run.get("created_at") or "",
                     "events": int(run.get("events", 0) or 0),
@@ -815,7 +837,7 @@ def execute_workflow_command(
                 sc = ", ".join(r["scope"][:2]) or "(empty)"
                 mark = "★ " if r["run_id"] == session.run_id else ""
                 lines.append(
-                    f"| `{mark}{r['run_id']}` | `{r['mode']}` | `{r['status']}` | {r['cases']} | {r['evidence']} | `{sc}` |"
+                    f"| `{mark}{r['run_id']}` | `{r['mode']}` | `{r['status']}` ({r.get('liveness', '?')}) | {r['cases']} | {r['evidence']} | `{sc}` |"
                 )
             out["markdown"] = "\n".join(lines)
             return out
