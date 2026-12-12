@@ -73,7 +73,7 @@ class ScopeForgeTUIApp(App):
         permission_mode = kwargs.pop("permission_mode", "default")
         super().__init__(**kwargs)
         self.store_root = resolve_home(store_root)
-        self.session = HarnessSession(store_root=self.store_root, run_id=run_id, surface="tui")
+        self.session = HarnessSession(store_root=self.store_root, run_id=run_id)
         self.run_id: Optional[str] = run_id
 
         # Initialize Subsystems

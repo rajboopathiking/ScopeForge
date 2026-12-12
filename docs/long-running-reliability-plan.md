@@ -108,23 +108,19 @@ ledger survives restart; measured prompt-token reduction vs baseline.
    (sidecar gains pid + start-time identity + run_id + log offset);
    `bash_background_status` reattaches by identity-validated pid after
    restart; `cancel` via process group. Default remains kill-on-exit.
-   ✅ **Implemented** (`detach=True` survives exit; pid+pgid+start-time sidecars; identity-guarded reattach/kill).
 9. **Pause/resume/cancel**: `sf pause|resume|cancel|status <run_id>`
    (CLI mirrors existing RPC verbs) with checkpoint-on-pause.
 
 Acceptance: detached scan survives terminal close; resume discovers and
 reports it; cancel actually stops it; crash (kill -9) leaves consistent state.
 
-   ✅ **Implemented** (`pause_run/resume_run/cancel_run`, `/run pause|resume|cancel|status`, run() paused guard).
 ### v1.4.0 — Production orchestration
 10. **Execution budgets**: iteration/token/time/tool-call/cost ceilings;
     exhaustion → stop scheduling, resolve in-flight, checkpoint, report;
     resume requires explicit budget raise (never silently reset).
-   ✅ **Implemented** (`execution_budget.py` env ceilings; loop stops at ceiling, checkpoints `budget_paused`, resume gated on explicit raise).
 11. **Approval history/expiry + observability**: approval ledger view,
     scoped-policy expiry, per-iteration token/cost dashboards, rate-limit
     aware backoff in scheduler/classifier paths.
-   ✅ **Implemented** (ApprovalLedger TTL expiry; gate decision history persisted to approvals.jsonl + `/permissions history`; Retry-After already honored in http retries).
 12. **Stress suite**: failure-injection tests (kill mid-tool, corrupt
     checkpoint, pid reuse, budget exhaustion) in CI.
 
@@ -168,5 +164,3 @@ when" without reading raw JSONL.
   resume/memory invisibility; message-count windows → goal loss)
 - [x] Test baseline: 264 Python + 38 TS unit green at 1.1.3
 - [ ] Per-iteration token baseline measurement (v1.2.1 prerequisite)
-
-   ✅ **Implemented** (`test_execution_budgets.py` failure injection: budget stops, corrupt checkpoint fail-soft, cancel-mid-tool recovery, pid-reuse guard in detach tests).

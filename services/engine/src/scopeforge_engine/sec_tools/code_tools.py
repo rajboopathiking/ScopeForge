@@ -724,19 +724,12 @@ def _kill_bg_task(task: Dict[str, Any]) -> None:
 
 
 def cleanup_background_tasks() -> List[str]:
-    """Kill every still-running non-detached task (atexit/session-exit hook).
-
-    Detached tasks (detach=True) intentionally survive: they are marked
-    "detached" and rediscovered via their pid sidecars after restart.
-    """
+    """Kill every still-running background task (atexit/session-exit hook)."""
     killed: List[str] = []
     with _BG_LOCK:
         tasks = dict(_BG_TASKS)
     for tid, t in tasks.items():
         if t.get("state") == "running":
-            if t.get("detach"):
-                t["state"] = "detached"
-                continue
             _kill_bg_task(t)
             killed.append(tid)
     return killed
@@ -768,93 +761,8 @@ def orphaned_background_tasks() -> List[Dict[str, Any]]:
                 alive = False
         out.append({"task_id": meta.get("task_id", f.stem), "pid": pid,
                     "command": meta.get("command", ""), "started_at": meta.get("started_at"),
-                    "detach": bool(meta.get("detach")), "alive": alive})
+                    "alive": alive})
     return out
-
-
-def _pid_alive(pid: int) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
-def _proc_started_at(pid: int) -> Optional[float]:
-    """Epoch start time of a pid (Linux /proc, macOS ps), or None if unavailable."""
-    # Linux: /proc/<pid>/stat field 22 (starttime, clock ticks since boot) + btime.
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        btime = None
-        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
-            if line.startswith("btime "):
-                btime = int(line.split()[1])
-                break
-        if btime is not None:
-            fields = stat[stat.rfind(")") + 2:].split()
-            return btime + int(fields[19]) / os.sysconf("SC_CLK_TCK")
-    except Exception:
-        pass
-    # macOS/BSD: ps lstart.
-    try:
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                             capture_output=True, text=True, timeout=5)
-        txt = " ".join((out.stdout or "").split())
-        if txt:
-            import datetime as _dt
-
-            return _dt.datetime.strptime(txt, "%a %b %d %H:%M:%S %Y").timestamp()
-    except Exception:
-        pass
-    return None
-
-
-def _identity_matches(pid: int, started_at: Any) -> Optional[bool]:
-    """True/False when verifiable, None when the platform can't tell."""
-    if not pid or not started_at:
-        return None
-    actual = _proc_started_at(int(pid))
-    if actual is None:
-        return None
-    return abs(actual - float(started_at)) <= 5
-
-
-def _sidecar_view(task_id: str, tail_chars: int = 3000) -> Optional[Dict[str, Any]]:
-    """Reattached view of a task from a previous process (sidecar-based)."""
-    sc = _bg_sidecar(task_id)
-    if not sc.exists():
-        return None
-    try:
-        meta = json.loads(sc.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    pid = int(meta.get("pid") or 0)
-    alive = _pid_alive(pid)
-    view: Dict[str, Any] = {
-        "task_id": task_id, "command": meta.get("command", ""),
-        "state": "running-detached" if alive else "exited-detached",
-        "return_code": None, "started_at": meta.get("started_at"),
-        "ended_at": None, "duration_s": None,
-        "log_file": meta.get("log_file") or str(_bg_log_dir() / f"{task_id}.log"),
-        "detach": bool(meta.get("detach")), "pid": pid,
-        "identity_verified": _identity_matches(pid, meta.get("started_at")),
-        "reattached": True,
-    }
-    if tail_chars > 0:
-        try:
-            data = Path(view["log_file"]).read_text(encoding="utf-8", errors="replace")
-            view["output_tail"] = data[-tail_chars:]
-            view["output_bytes"] = len(data)
-        except OSError:
-            view["output_tail"] = ""
-            view["output_bytes"] = 0
-    return view
 
 
 atexit.register(cleanup_background_tasks)
@@ -868,8 +776,7 @@ def _bg_log_dir() -> Path:
 
 def _bg_view(task: Dict[str, Any], tail_chars: int = 3000) -> Dict[str, Any]:
     view = {k: task.get(k) for k in ("task_id", "command", "state", "return_code",
-                                     "started_at", "ended_at", "duration_s", "log_file",
-                                     "detach", "pid")}
+                                     "started_at", "ended_at", "duration_s", "log_file")}
     if tail_chars > 0:
         try:
             data = Path(task["log_file"]).read_text(encoding="utf-8", errors="replace")
@@ -882,16 +789,13 @@ def _bg_view(task: Dict[str, Any], tail_chars: int = 3000) -> Dict[str, Any]:
 
 
 @tool
-def bash_background_run(command: str, timeout_s: int = 3600, detach: bool = False) -> str:
+def bash_background_run(command: str, timeout_s: int = 3600) -> str:
     """Start a long-running shell command in the background (non-blocking) and return its task_id.
     Use for scans, builds, servers, or any command that would block bash_cli.
     Poll progress with bash_background_status; stop it with bash_background_kill.
     Args:
         command: The terminal command line string to execute in the background.
         timeout_s: Hard time limit in seconds before the task is killed (default 3600).
-        detach: If True, the process survives this ScopeForge session exiting and can be
-                reattached later via bash_background_status/kill (pid+start-time identity).
-                Default False: killed on session exit.
     """
     forbidden_patterns = ["rm -rf /", "mkfs", "dd if=", ":(){ :|:& };:", "chmod -R 777 /"]
     for fb in forbidden_patterns:
@@ -922,21 +826,13 @@ def bash_background_run(command: str, timeout_s: int = 3600, detach: bool = Fals
             "return_code": None, "started_at": time.time(), "ended_at": None,
             "duration_s": None, "log_file": str(log_file), "_proc": proc,
             "_profile_path": profile_path, "_fh": log_fh,
-            "detach": bool(detach), "pid": proc.pid,
-            "run_id": getattr(ctx, "run_id", None) if ctx else None,
         }
         with _BG_LOCK:
             _BG_TASKS[task_id] = task
         try:
-            _pgid = os.getpgid(proc.pid) if hasattr(os, "getpgid") else proc.pid
-        except Exception:
-            _pgid = proc.pid
-        try:
             _bg_sidecar(task_id).write_text(json.dumps({
-                "task_id": task_id, "pid": proc.pid, "pgid": _pgid, "command": command,
-                "started_at": task["started_at"], "detach": bool(detach),
-                "run_id": task.get("run_id"), "log_file": str(log_file),
-                "cwd": str(workspace)}), encoding="utf-8")
+                "task_id": task_id, "pid": proc.pid, "command": command,
+                "started_at": task["started_at"]}), encoding="utf-8")
         except Exception:
             pass
 
@@ -983,12 +879,8 @@ def bash_background_run(command: str, timeout_s: int = 3600, detach: bool = Fals
         threading.Thread(target=_waiter, daemon=True, name=f"sf-bg-{task_id}").start()
         return json.dumps({"task_id": task_id, "state": "running", "command": command,
                            "log_file": str(log_file), "timeout_s": int(timeout_s),
-                           "detach": bool(detach), "pid": proc.pid,
                            "success": True,
-                           "hint": ("Detached: survives session exit; reattach any time via "
-                                    "bash_background_status(task_id)."
-                                    if detach else
-                                    "Poll with bash_background_status(task_id); stop with bash_background_kill(task_id).")}, indent=2)
+                           "hint": "Poll with bash_background_status(task_id); stop with bash_background_kill(task_id)."}, indent=2)
     except Exception as e:
         return json.dumps({"error": f"Failed to start background command: {e}",
                            "command": command, "success": False}, indent=2)
@@ -1006,23 +898,10 @@ def bash_background_status(task_id: str = "", tail_chars: int = 3000) -> str:
     if task_id:
         t = tasks.get(task_id)
         if t is None:
-            reattached = _sidecar_view(task_id, tail_chars=tail_chars)
-            if reattached is not None:
-                return json.dumps(reattached, indent=2)
             return json.dumps({"error": f"Unknown background task '{task_id}'",
                                "known_tasks": sorted(tasks)}, indent=2)
         return json.dumps(_bg_view(t, tail_chars=tail_chars), indent=2)
-    views = [_bg_view(t, tail_chars=0) for t in tasks.values()]
-    try:
-        for sc in sorted(_bg_log_dir().glob("bg_*.json")):
-            tid = sc.stem
-            if tid not in tasks:
-                v = _sidecar_view(tid, tail_chars=0)
-                if v is not None:
-                    views.append(v)
-    except Exception:
-        pass
-    return json.dumps({"tasks": views}, indent=2)
+    return json.dumps({"tasks": [_bg_view(t, tail_chars=0) for t in tasks.values()]}, indent=2)
 
 
 @tool
@@ -1034,42 +913,8 @@ def bash_background_kill(task_id: str) -> str:
     with _BG_LOCK:
         t = _BG_TASKS.get(task_id)
     if t is None:
-        # Reattach path: kill a detached survivor from a previous process,
-        # guarded by pid start-time identity (pid-reuse safe).
-        sc = _bg_sidecar(task_id)
-        if not sc.exists():
-            return json.dumps({"error": f"Unknown background task '{task_id}'"}, indent=2)
-        try:
-            meta = json.loads(sc.read_text(encoding="utf-8"))
-        except Exception:
-            return json.dumps({"error": f"corrupt sidecar for task '{task_id}'"}, indent=2)
-        pid = int(meta.get("pid") or 0)
-        if _identity_matches(pid, meta.get("started_at")) is False:
-            return json.dumps({"error": f"pid {pid} identity mismatch (possible pid reuse); refusing to kill",
-                               "task_id": task_id, "success": False}, indent=2)
-        pgid = int(meta.get("pgid") or pid)
-        try:
-            killed_ok = False
-            if hasattr(os, "killpg") and pgid:
-                try:
-                    os.killpg(pgid, 9)
-                    killed_ok = True
-                except ProcessLookupError:
-                    killed_ok = False
-            if not killed_ok and pid and _pid_alive(pid):
-                os.kill(pid, 9)
-        except ProcessLookupError:
-            pass
-        except Exception as exc:
-            return json.dumps({"error": f"failed to kill detached task: {exc}",
-                               "task_id": task_id, "success": False}, indent=2)
-        try:
-            sc.unlink(missing_ok=True)
-        except Exception:
-            pass
-        return json.dumps({"task_id": task_id, "state": "killed", "pid": pid,
-                           "detached": True, "success": True}, indent=2)
-    if t["state"] not in ("running", "detached"):
+        return json.dumps({"error": f"Unknown background task '{task_id}'"}, indent=2)
+    if t["state"] != "running":
         return json.dumps({"task_id": task_id, "state": t["state"], "success": True,
                            "note": "task already finished"}, indent=2)
     try:
