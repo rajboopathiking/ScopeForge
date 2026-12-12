@@ -914,6 +914,7 @@ from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
 from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
+from ..middleware.approval import MUTATING_TOOLS
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
 from ..policy import CapabilityMint, policy_from_engagement
 from ..proof_gate import evaluate as proof_gate_evaluate
@@ -2127,6 +2128,8 @@ class MultiAgentSecOpsOrchestrator:
         slice_size = max(1, int(max_iterations or 25))
         ceiling = _resolve_turn_ceiling(slice_size)
         iteration = 0
+        tool_call_counts: Dict[Tuple[str, str], int] = {}
+        loop_guard_stopped = False
 
         try:
             current_msgs = list(prompt_msgs)
@@ -2438,6 +2441,39 @@ class MultiAgentSecOpsOrchestrator:
                     if cb:
                         cb(agent_name.lower(), json.dumps({"__type__": "tool_call", "name": tc_name, "args": tc_args}))
 
+                # ── Loop guard (Step 2): identical tool+args repeats ──────────────────
+                # Warn once at 3 identical calls; block (do not execute) the 6th
+                # identical MUTATING call and stop the turn. Read-only repeats
+                # (e.g. polling) only ever warn, never stop.
+                guard_warnings = []
+                blocked_index = None
+                for _gidx, (_gname, _gargs, _gid) in enumerate(parsed_calls):
+                    _gkey = (_gname, json.dumps(_gargs, sort_keys=True, default=str))
+                    tool_call_counts[_gkey] = tool_call_counts.get(_gkey, 0) + 1
+                    _gcount = tool_call_counts[_gkey]
+                    if _gcount == 3:
+                        guard_warnings.append(_gname)
+                    if blocked_index is None and _gcount >= 6 and _gname in MUTATING_TOOLS:
+                        blocked_index = _gidx
+                if blocked_index is not None:
+                    for _gidx, (_gname, _gargs, _gid) in enumerate(parsed_calls):
+                        _gcontent = (
+                            f"[Loop guard stopped this turn: '{_gname}' was called with identical "
+                            f"arguments 6 times; repeating mutating calls is blocked to prevent "
+                            f"an infinite loop. This call was NOT executed.]"
+                            if _gidx == blocked_index else
+                            "[Not executed: loop guard stopped this tool turn.]"
+                        )
+                        current_msgs.append(ToolMessage(content=_gcontent, tool_call_id=_gid, name=_gname))
+                    loop_guard_stopped = True
+                    _bname = parsed_calls[blocked_index][0]
+                    response = AIMessage(content=(
+                        f"❌ **Stopped by loop guard:** `{_bname}` was called with identical arguments "
+                        f"6 times in this turn. The 6th call was not executed. Change the arguments "
+                        f"or approach and retry, or narrow the task."
+                    ))
+                    break
+
                 can_run_parallel = len(parsed_calls) > 1 and all(
                     name in READ_ONLY_PARALLEL_TOOLS and name in tool_map for name, _, _ in parsed_calls
                 )
@@ -2471,6 +2507,13 @@ class MultiAgentSecOpsOrchestrator:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         await asyncio.sleep(0.01)
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
+
+                for _gname in guard_warnings:
+                    current_msgs.append(HumanMessage(content=(
+                        f"[Loop guard warning: '{_gname}' has now been called 3 times with identical "
+                        f"arguments in this turn. If repeating is not making progress, change the "
+                        f"arguments or approach now.]"
+                    )))
 
                 response = iter_resp
 
@@ -2864,6 +2907,7 @@ class MultiAgentSecOpsOrchestrator:
                 "slices": (iteration + slice_size - 1) // slice_size if iteration > 0 else 0,
                 "ceiling": ceiling,
                 "ceiling_hit": 1 if iteration >= ceiling else 0,
+                "loop_guard_stopped": 1 if loop_guard_stopped else 0,
             },
         }
 

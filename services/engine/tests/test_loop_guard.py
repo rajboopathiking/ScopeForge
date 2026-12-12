@@ -1,0 +1,141 @@
+"""Step 2 (long-running): repeated-tool-call loop guard.
+
+Warn once after 3 identical (tool + canonical args) calls; block the 6th
+identical MUTATING call without executing it and stop the turn. Read-only
+repeats (polling) warn but never stop; distinct arguments never trigger.
+"""
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import StructuredTool
+
+from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
+from scopeforge_engine.agents.state import AgentState
+
+WARNING_MARKER = "Loop guard warning"
+
+
+class GuardAwareModel:
+    """Scripted model recording whether loop-guard warnings reached it."""
+
+    def __init__(self, emit):
+        self._emit = emit
+        self.llm_calls = 0
+        self.max_warnings_seen = 0
+
+    def bind_tools(self, tools):
+        return self
+
+    async def astream(self, messages):
+        self.llm_calls += 1
+        warnings = sum(1 for m in messages if WARNING_MARKER in str(getattr(m, "content", "")))
+        self.max_warnings_seen = max(self.max_warnings_seen, warnings)
+        yield AIMessage(content=self._emit(self.llm_calls))
+
+    async def ainvoke(self, messages):
+        return AIMessage(content="compacted summary")
+
+
+def _orchestrator(tool, executed: list):
+    orch = MultiAgentSecOpsOrchestrator()
+    orch.set_mode("live")
+    gate = orch.pipeline.get_middleware("ApprovalGateMiddleware")
+    if gate is not None:
+        gate.set_permission_mode("accept-edits")  # let dummy edit_file execute
+    return orch
+
+
+async def _run(orch, model, tool):
+    orch.provider_mgr.get_chat_model = lambda: model
+    orch.provider_mgr.get_active_config = lambda: type(
+        "C", (), {"provider": "mock", "model": "mock-guard", "name": "mock", "api_base": ""}
+    )()
+    state = AgentState(
+        messages=[HumanMessage(content="run the sixty step verification task")],
+        active_agent="supervisor",
+        next_step="supervisor",
+        scope=[],
+        findings=[],
+        a2a_log=[],
+        max_iterations=25,
+    )
+    return await orch._execute_react_agent_loop(
+        agent_name="supervisor",
+        system_prompt="You are supervisor.",
+        tools=[tool],
+        state=state,
+        max_iterations=25,
+    )
+
+
+@pytest.mark.asyncio
+async def test_identical_mutating_calls_warn_then_stop_at_sixth(monkeypatch):
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[str] = []
+
+    def _edit(target_content: str = "", replacement_content: str = "", file_path: str = "x") -> str:
+        executed.append(replacement_content)
+        return "edited"
+
+    tool = StructuredTool.from_function(func=_edit, name="edit_file", description="dummy edit")
+    orch = _orchestrator(tool, executed)
+    model = GuardAwareModel(
+        lambda n: '<tool_call>edit_file(target_content="a", replacement_content="b")</tool_call>'
+    )
+
+    result = await _run(orch, model, tool)
+
+    assert executed == ["b"] * 5  # 6th identical mutating call blocked, not executed
+    assert model.max_warnings_seen >= 1  # warned at 3 before stopping
+    assert "Stopped by loop guard" in str(result["messages"][-1].content)
+    assert result["token_usage"]["loop_guard_stopped"] == 1
+    assert result["token_usage"]["iterations"] == 6
+
+
+@pytest.mark.asyncio
+async def test_identical_readonly_polling_warns_but_never_stops(monkeypatch):
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[str] = []
+
+    def _view(file_path: str = "") -> str:
+        executed.append(file_path)
+        return "file body"
+
+    tool = StructuredTool.from_function(func=_view, name="view_file", description="dummy view")
+    orch = _orchestrator(tool, executed)
+    model = GuardAwareModel(
+        lambda n: '<tool_call>view_file(file_path="/tmp/x")</tool_call>'
+        if n <= 10
+        else "Done after polling."
+    )
+
+    result = await _run(orch, model, tool)
+
+    assert executed == ["/tmp/x"] * 10  # legitimate polling completed
+    assert model.max_warnings_seen >= 1  # warned at 3...
+    assert "Done after polling." in str(result["messages"][-1].content)  # ...but never stopped
+    assert result["token_usage"]["loop_guard_stopped"] == 0
+
+
+@pytest.mark.asyncio
+async def test_distinct_mutating_arguments_never_trigger_guard(monkeypatch):
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[str] = []
+
+    def _edit(target_content: str = "", replacement_content: str = "", file_path: str = "x") -> str:
+        executed.append(replacement_content)
+        return "edited"
+
+    tool = StructuredTool.from_function(func=_edit, name="edit_file", description="dummy edit")
+    orch = _orchestrator(tool, executed)
+    model = GuardAwareModel(
+        lambda n: f'<tool_call>edit_file(target_content="a", replacement_content="v{n}")</tool_call>'
+        if n <= 8
+        else "Done after distinct edits."
+    )
+
+    result = await _run(orch, model, tool)
+
+    assert executed == [f"v{n}" for n in range(1, 9)]
+    assert model.max_warnings_seen == 0
+    assert "Done after distinct edits." in str(result["messages"][-1].content)
+    assert result["token_usage"]["loop_guard_stopped"] == 0
