@@ -21,7 +21,7 @@ flowchart TD
 
     subgraph Security_Gate [Security Middleware & RoE Enforcer]
         MiddlewarePipeline --> Redaction[Redaction Interceptor\nAPI Keys, Secrets, JWTs]
-        MiddlewarePipeline --> ScopeGate[ScopeGate RoE Policy\nPLAN | ARTIFACTS | LIVE]
+        MiddlewarePipeline --> PolicyKernel[Policy Kernel RoE\nPLAN | ARTIFACTS | LIVE]
         MiddlewarePipeline --> Approval[Approval Gate\nHuman-in-the-Loop Dialog]
         MiddlewarePipeline --> AuditLog[Audit Logger\nAppend-Only SHA256 Chain]
     end
@@ -84,7 +84,7 @@ uv run scopeforge-tui
    - `[Tokens / Cost]`: Real-time session token counter and estimated spend.
 2. **Left Panel (Chat Stream)**:
    - Formatted markdown response rendering with syntax highlighting.
-   - Collapsible tool execution cards displaying arguments, ScopeGate authorization, and results.
+   - Collapsible tool execution cards displaying arguments, policy authorization, and results.
    - Inter-agent A2A message banners (`⇄ A2A Protocol: Supervisor -> ReconAgent [TASK_DELEGATION]`).
    - Vulnerability cards with severity badges (`CRITICAL`, `HIGH`, `MEDIUM`).
 3. **Right Panel (Sidebar — Toggle with <kbd>F2</kbd>)**:
@@ -126,7 +126,7 @@ uv run scopeforge-tui
 | **`/pr`** | None | Generate formatted GitHub Pull Request description template |
 | `/help` | None | Open interactive documentation cheat sheet |
 | `/model` | `[name]` | Switch LLM or open interactive model selector modal |
-| `/mode` | `<plan\|artifacts\|live>` | Change ScopeGate safety execution mode |
+| `/mode` | `<plan\|artifacts\|live>` | Change safety execution mode |
 | `/agent` | `<name>` | Direct task specifically to `dev`, `recon`, `audit`, `exploit`, `report` |
 | `/skill` | `[list\|<name>]` | Discover or toggle specialized agent skills |
 | `/mcp` | `[list\|add\|enable\|disable]` | Manage Model Context Protocol (MCP) external servers |
@@ -136,7 +136,7 @@ uv run scopeforge-tui
 | `/rag` | `<query>` | Query LlamaIndex cybersecurity store (OWASP, CVEs, RoE) |
 | `/rag ingest`| `<path>` | Ingest a local advisory or document into RAG |
 | `/wiki` | None | Open interactive persistent memory editor |
-| `/scope` | `[add <target>]` | View or add target domains to ScopeGate allowlist |
+| `/scope` | `[add <target>]` | View or add target domains to the authorized-scope allowlist |
 | `/findings`| None | View all discovered vulnerabilities and CVSS scores |
 | `/report` | None | Compile and export full SecOps report |
 | `/clear` | None | Clear chat log |
@@ -223,7 +223,7 @@ version: 1.0.0
 When evaluating endpoints using JWT authentication:
 1. **Algorithm Confusion**: Test `alg: "none"` and RS256-to-HS256 public key confusion.
 2. **Header Injections**: Inspect `jwk`, `jku`, and `kid` path traversal (`/dev/null`).
-3. **ScopeGate Check**: Verify target domain is in authorized scope before sending tokens.
+3. **Policy Check**: Verify target domain is in authorized scope before sending tokens.
 ```
 
 ### Auto-Detection
@@ -258,11 +258,11 @@ External tools can be connected via Model Context Protocol stdio servers.
 /mcp enable fetch
 /mcp disable github-security-mcp
 ```
-All MCP tools are automatically intercepted by **ScopeGate** to verify that target parameters comply with authorized boundary rules.
+All MCP tools are automatically intercepted by the **policy kernel** to verify that target parameters comply with authorized boundary rules.
 
 ---
 
-## 7. ScopeGate Rules of Engagement & Safety
+## 7. Policy-Kernel Rules of Engagement & Safety
 
 ScopeForge prevents unauthorized or destructive scanning:
 
@@ -287,7 +287,7 @@ ScopeForge prevents unauthorized or destructive scanning:
 
 | Dimension | ScopeForge | Generic Coding Agents (Claude Code, OpenHands) | Generic Multi-Agent (CrewAI, AutoGen) | 1st-Gen Sec Wrappers (PentestGPT) |
 |---|:---:|:---:|:---:|:---:|
-| **Rules of Engagement (ScopeGate)** | **Built-in Policy Enforcer** (`PLAN`, `ARTIFACTS`, `LIVE`) | ❌ None (host-blind) | ❌ None | ⚠️ Manual / Prompt-only |
+| **Rules of Engagement (Policy Kernel)** | **Built-in Policy Enforcer** (`PLAN`, `ARTIFACTS`, `LIVE`) | ❌ None (host-blind) | ❌ None | ⚠️ Manual / Prompt-only |
 | **Out-of-Scope Blocking** | **Regex & CIDR Guardrail** | ❌ No boundary checking | ❌ No boundary checking | ❌ None |
 | **Evidence Ledger** | **Cryptographic SHA256 Chained Store** | ❌ Ephemeral output | ❌ None | ⚠️ Raw text dumps |
 | **Verification Standard** | **Falsifiable Differential** ($\Delta = S_1 - S_0$) | ❌ Speculative hallucinations | ❌ Speculative chat | ⚠️ Basic advice |

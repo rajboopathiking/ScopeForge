@@ -2,7 +2,7 @@
 
 ## 1. Project Overview & Architecture
 ScopeForge is an autonomous developer and cybersecurity multi-agent harness inspired by Claude Code and Open Code.
-It combines an interactive CLI & reactive Textual terminal interface (TUI) with a continuous LangGraph planner & subagent team (`spawn_subagents`), custom LLM providers, SQLite FTS5 + BM25 RAG, persistent LLM Wiki memory, unified `RunStore`/`EvidenceVault`/`ProofGate` persistence, and ScopeGate cybersecurity Rules of Engagement (RoE).
+It combines an interactive CLI & reactive Textual terminal interface (TUI) with a continuous LangGraph planner & subagent team (`spawn_subagents`), custom LLM providers, SQLite FTS5 + BM25 RAG, persistent LLM Wiki memory, unified `RunStore`/`EvidenceVault`/`ProofGate` persistence, and deterministic policy-kernel cybersecurity Rules of Engagement (RoE).
 
 - **TUI Frontend**: `services/engine/src/scopeforge_engine/tui/`
 - **LangGraph Multi-Agent Team**: `services/engine/src/scopeforge_engine/agents/`
@@ -13,7 +13,7 @@ It combines an interactive CLI & reactive Textual terminal interface (TUI) with 
   - `ExploitAgent`: Falsifiable verification & PoC runner (`falsifiable_poc_runner`, `evidence_recorder`).
   - `ReportAgent`: Synthesizes findings with CVSS v3.1 scores and prioritized remediation.
 - **Middleware Pipeline**: `services/engine/src/scopeforge_engine/middleware/`
-  - ScopeGate RoE enforcement (`PLAN`, `ARTIFACTS`, `LIVE`).
+  - Policy-kernel RoE enforcement (`PLAN`, `ARTIFACTS`, `LIVE`).
   - Tamper-evident SHA-256 audit ledger (`.scopeforge/audit.jsonl`).
   - Sensitive credential & token redaction.
 - **Skills**: Modular `SKILL.md` playbooks located in `skills/` or `.scopeforge/skills/`.
@@ -41,7 +41,7 @@ It combines an interactive CLI & reactive Textual terminal interface (TUI) with 
 ---
 
 ## 3. Development & Safety Rules
-1. **ScopeGate Policy First**: Never execute external network requests against un-authorized targets.
+1. **Policy First**: Never execute external network requests against un-authorized targets.
 2. **Deterministic Evidence**: All vulnerability findings must be falsifiable and cryptographically hashed before reporting.
 3. **Secret Redaction**: Always redact API keys, tokens, and passwords in tool logs and chat outputs.
 4. **Code Quality**: Maintain clean async patterns, type annotations, and ensure all unit tests pass before committing.

@@ -27,7 +27,7 @@ Generic AI coding agents are designed primarily for software development: editin
 | **Static Code Auditing (`SAST`)** | Built-in intra-procedural Python AST taint + route/IDOR checks + JS/Go rules + secret scan + optional `semgrep`/`bandit` | Relies on LLM + manual grep/external scanners | None built in |
 | **Artifact & Differential Evidence** | Offline HAR/Burp/OpenAPI/GraphQL/archive parsers, SHA-256 `EvidenceVault`, multi-actor `falsifiable_poc_runner`, `ProofGate` | Manual scripting in bash/Python | None built in |
 | **Reasoning & Repo-Scale Code Fluency** | Depends on configured `/model` backend; best paired with frontier models + optional CLI scanners (`semgrep`, `gitleaks`, `trivy`) | **Strongest native frontier model tuning**, rapid iterative refactoring, battle-tested UX | Depends on wiring |
-| **Knowledge & Tool Extensions** | Offline persisted SQLite FTS5/BM25 RAG, SecWiki, `SKILL.md` skills, persistent stdio MCP sessions with `ScopeGate` + `ApprovalGate` | Native MCP/skills/CLAUDE.md workflows | Custom per framework |
+| **Knowledge & Tool Extensions** | Offline persisted SQLite FTS5/BM25 RAG, SecWiki, `SKILL.md` skills, persistent stdio MCP sessions with policy kernel + `ApprovalGate` | Native MCP/skills/CLAUDE.md workflows | Custom per framework |
 
 ---
 

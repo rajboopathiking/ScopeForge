@@ -1,4 +1,4 @@
-"""Comprehensive security regression tests covering ScopeGate, sandbox, DNS pinning,
+"""Comprehensive security regression tests covering the policy kernel, sandbox, DNS pinning,
 redaction, approval fail-closed guarantees, real SAST/PoC/Report behavior, RAG persistence, and persistent MCP.
 """
 from __future__ import annotations
@@ -20,7 +20,6 @@ from scopeforge_engine.mcp import MCPClient, MCPRegistry
 from scopeforge_engine.middleware.approval import ApprovalGateMiddleware
 from scopeforge_engine.middleware.audit import AuditLoggingMiddleware
 from scopeforge_engine.middleware.redaction import RedactionMiddleware
-from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
 from scopeforge_engine.policy import BudgetTracker, Policy
 from scopeforge_engine.rag.engine import LlamaSecRAG
 from scopeforge_engine.sandbox import clean_env
@@ -28,38 +27,32 @@ from scopeforge_engine.sec_tools.tools import falsifiable_poc_runner, sast_code_
 from scopeforge_engine.tools import ConstrainedToolWrapper, ToolManifest
 
 
-def test_scopegate_blocks_bash_network_ssrf_and_artifacts():
-    gate = ScopeGateMiddleware(
-        authorized_scopes=["authorized.example"],
-        mode="plan",
-        resolver=lambda h: ["93.184.215.14"] if h == "authorized.example" else ["169.254.169.254"],
-    )
+def test_policy_kernel_blocks_plan_egress_and_metadata():
+    """Post-ScopeGate-removal: kernel decide() enforces zero-egress modes + SSRF."""
+    from scopeforge_engine.policy import Action, AssetRule, decide
 
-    # Plan mode blocks bash network egress and python inline sockets
-    for cmd in (
-        "curl https://authorized.example/api",
-        "python3 -c \"import socket; s=socket.socket()\"",
-        "nmap -p 80 authorized.example",
-    ):
-        ok, why, _ = gate.before_tool("bash_cli", {"command": cmd}, {})
-        assert not ok, f"Expected plan mode to block {cmd}"
-        assert "PLAN" in why
+    def _d(mode, url, hosts=("authorized.example",), ips=("93.184.215.14",)):
+        policy = Policy(
+            mode=mode,
+            include=[AssetRule(host=h) for h in hosts],
+            policy_source="test",
+            retrieved_at="2026-01-01T00:00:00+00:00",
+        )
+        return decide(
+            Action(kind="http.request", method="GET", url=url, impact="R3"),
+            policy, resolver=lambda _h: list(ips))
 
-    # Artifacts mode blocks external search and screenshot too
-    gate.set_mode("artifacts")
-    ok_search, _, _ = gate.before_tool("google_web_search", {"query": "cve-2024-3400"}, {})
-    assert not ok_search
-    ok_shot, _, _ = gate.before_tool("capture_screenshot", {"url": "https://authorized.example", "output_file": "a.png"}, {})
-    assert not ok_shot
+    # Plan/artifacts modes have zero target egress by construction
+    for mode in ("plan", "artifacts"):
+        d = _d(mode, "http://authorized.example/api")
+        assert not d.allowed and not d.approval_required
+        assert f"mode={mode}" in d.explain()
 
-    # Live mode blocks obfuscated dynamic network commands and cloud metadata IPs
-    gate.set_mode("live")
-    ok_dyn, _, _ = gate.before_tool("bash_cli", {"command": "python3 -c 'import urllib.request; urllib.request.urlopen(u)'"}, {})
-    assert not ok_dyn
-
-    ok_meta, meta_why, _ = gate.before_tool("bash_cli", {"command": "curl http://169.254.169.254/latest/meta-data/"}, {})
-    assert not ok_meta
-    assert "blocked" in meta_why.lower()
+    # Live mode still blocks cloud metadata addresses even when in scope
+    d = _d("live", "http://169.254.169.254/latest/meta-data/",
+           hosts=("169.254.169.254",), ips=("169.254.169.254",))
+    assert not d.allowed
+    assert "blocked" in d.explain().lower()
 
 
 def test_approval_gate_fails_closed_without_callback_and_tui_wires_callback():

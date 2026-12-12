@@ -1,7 +1,7 @@
 # ScopeForge
 
 > **Fail-Closed Cybersecurity Agent Harness & Autonomous Coding Assistant**  
-> Deterministic Rules of Engagement (`ScopeGate`), DNS-pinned HTTP Egress, OS Sandboxing, Pre-LLM Redaction, Intra-Procedural AST Taint SAST, Falsifiable PoC Verification (`ProofGate`), and Multi-Agent LangGraph Orchestration.
+> Deterministic Rules of Engagement (Policy Kernel), DNS-pinned HTTP Egress, OS Sandboxing, Pre-LLM Redaction, Intra-Procedural AST Taint SAST, Falsifiable PoC Verification (`ProofGate`), and Multi-Agent LangGraph Orchestration.
 
 [![PyPI version](https://img.shields.io/pypi/v/scopeforge.svg)](https://pypi.org/project/scopeforge/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/scopeforge.svg)](https://pypi.org/project/scopeforge/)
@@ -15,7 +15,7 @@
 
 **ScopeForge** (`v0.1.30`) is a model-agnostic CLI/TUI agent harness and cybersecurity research workbench built to combine modern developer terminal UX with strict security boundaries:
 
-- **Fail-Closed Authorization Kernel (`ScopeGate` + `policy.py`)**: Empty scope means **denied**, never unrestricted. Mode enforcement (`plan` / `artifacts` = zero target egress; `live` = strict asset/IP match) prevents prompt text from mutating scope allowlists.
+- **Fail-Closed Authorization Kernel (`policy.py`)**: Empty scope means **denied**, never unrestricted. Mode enforcement (`plan` / `artifacts` = zero target egress; `live` = strict asset/IP match) prevents prompt text from mutating scope allowlists.
 - **DNS-Rebinding & SSRF Defense (`egress.py`)**: Canonicalizes URLs, resolves DNS once per hop into `Decision.resolved_ips`, rejects loopback/RFC1918/link-local/cloud-metadata IPs unless an explicit lab rule permits them, pins validated IPs on the TLS/TCP socket, re-checks redirect hops, and strips `Authorization`/`Cookie`/token headers cross-origin.
 - **Fail-Closed Approvals, Permission Modes & Diff Previews (`middleware/approval.py`, `sandbox.py`)**: Strips sensitive environment secrets before subprocess execution, wraps child processes with macOS Seatbelt / Linux `bwrap`/`unshare` + POSIX rlimits, scrubs credentials `before_llm`, fails closed when `ApprovalGateMiddleware` has no callback, supports granular `--permission-mode` / `/permissions` rules (`default`, `accept-edits`, `plan-only`, `auto`) with unified diff previews (never bypassing `SENSITIVE_TOOLS`, `mcp_*`, or destructive/network commands), and appends SHA-256 hash-chained audit logs.
 - **Unified RunStore Sessions, Resume & Structured Compaction (`session.py`, `graph.py`)**: Persists interactive turns, `EvidenceVault` artifacts, `ProofGate` verdicts, and `context.compact` checkpoints across CLI/TUI `/run`, `/resume`, `/case`, `/evidence`, `/policy`, `/coverage`, `/findings`, `/bundle`, `/report`, and `/compact`.

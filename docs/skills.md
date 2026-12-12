@@ -59,7 +59,7 @@ When inspecting authentication mechanisms utilizing JSON Web Tokens:
    - **`jku` (JWK Set URL)**: Test if the server fetches keys from arbitrary external domains without allowlisting.
    - **`kid` (Key ID) injection**: Check for SQL injection or path traversal (`/dev/null`) inside the `kid` header.
 
-3. **ScopeGate Check**:
+3. **Policy Check**:
    - Never send tokens or exploit payloads against out-of-scope targets.
    - Preserve evidence in `.scopeforge/evidence/`.
 ```

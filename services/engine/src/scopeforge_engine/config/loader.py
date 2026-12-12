@@ -1,4 +1,4 @@
-"""Configuration loader for ScopeForge ScopeGate settings."""
+"""Configuration loader for ScopeForge initial scope settings (legacy scopegate.json compat)."""
 import json
 import os
 from pathlib import Path
@@ -7,8 +7,8 @@ from typing import Dict, List, Optional
 from ..store import resolve_home
 
 
-class ScopeGateConfig:
-    """Container for ScopeGate configuration."""
+class ScopeConfig:
+    """Container for initial scope configuration."""
 
     def __init__(self, mode: str = "plan", scopes: Optional[List[str]] = None):
         self.mode = mode
@@ -16,15 +16,15 @@ class ScopeGateConfig:
         self.scopes = list(scopes) if scopes is not None else []
 
     @classmethod
-    def load(cls, config_path: Optional[Path] = None) -> "ScopeGateConfig":
-        """Load ScopeGate config from file or return defaults.
+    def load(cls, config_path: Optional[Path] = None) -> "ScopeConfig":
+        """Load initial scope config from file or return defaults.
 
         Args:
             config_path: Path to .scopeforge/scopegate.json. If None, searches
                         current directory and parents.
 
         Returns:
-            ScopeGateConfig instance with loaded or default values.
+            ScopeConfig instance with loaded or default values.
         """
         if config_path is None:
             if os.environ.get("SCOPEFORGE_HOME"):

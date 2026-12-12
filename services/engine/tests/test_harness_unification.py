@@ -172,9 +172,10 @@ async def test_cli_resume_and_cross_surface_server_run_interop(tmp_path: Path, m
     cli_ext = ScopeForgeCLI(resume=ext_rid, store_root=iso)
     assert cli_ext.run_id == ext_rid
     assert cli_ext.sec_mode == "live"
-    # ScopeGate removed from the default pipeline; resumed scope is
-    # surfaced through the CLI's own current_scope tracking instead.
-    assert cli_ext.pipeline.get_scope_gate() is None
+    # ScopeGate removed entirely; resumed scope is surfaced through the
+    # pipeline's authorized_scopes and the CLI's current_scope tracking.
+    assert not hasattr(cli_ext.pipeline, "get_scope_gate")
+    assert "http://127.0.0.1:9001" in cli_ext.pipeline.authorized_scopes
     assert "http://127.0.0.1:9001" in cli_ext.current_scope
 
     # 5. Textual TUI resume restores mode, scope, findings, and chat history

@@ -1,4 +1,4 @@
 """Configuration management for ScopeForge."""
-from .loader import ScopeGateConfig
+from .loader import ScopeConfig
 
-__all__ = ["ScopeGateConfig"]
+__all__ = ["ScopeConfig"]

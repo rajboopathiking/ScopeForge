@@ -141,6 +141,52 @@ def decide_asset(target: Target, include: list[AssetRule], exclude: list[AssetRu
     return False, "not in included scope (unknown is never unrestricted)"
 
 
+FORBIDDEN_SCOPES = ["*.gov", "*.mil"]
+
+
+def clean_host(raw: str) -> str:
+    """Normalize URL, CIDR, or host:port to lowercase host (preserving CIDR)."""
+    if not raw:
+        return ""
+    val = raw.strip().lower()
+    if "://" in val:
+        parsed = urllib.parse.urlparse(val)
+        val = parsed.hostname or val
+    if "/" in val:
+        try:
+            ipaddress.ip_network(val, strict=False)
+            return val.rstrip(".")
+        except ValueError:
+            val = val.split("/", 1)[0]
+    if val.startswith("["):
+        end = val.find("]")
+        if end != -1:
+            return val[1:end].strip()
+    if val.count(":") >= 2:
+        try:
+            ipaddress.ip_address(val)
+            return val.strip("[]/.").strip()
+        except ValueError:
+            pass
+    if ":" in val and not val.startswith("["):
+        val = val.split(":")[0]
+    return val.strip("[]/.").strip()
+
+
+def is_forbidden_host(host: str) -> tuple[bool, str]:
+    """True when host matches FORBIDDEN_SCOPES (`*.gov`, `*.mil` defaults)."""
+    clean = clean_host(host)
+    for forbidden in FORBIDDEN_SCOPES:
+        fb = forbidden.lower().lstrip(".")
+        if fb.startswith("*."):
+            suffix = fb[2:]
+            if clean == suffix or clean.endswith("." + suffix):
+                return True, f"Target '{clean}' matches forbidden scope pattern '{forbidden}'"
+        elif clean == fb:
+            return True, f"Target '{clean}' is explicitly in the forbidden targets list"
+    return False, ""
+
+
 # -- DNS / IP --
 
 BLOCKED_NETWORKS = [

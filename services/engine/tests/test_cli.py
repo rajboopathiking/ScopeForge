@@ -22,7 +22,7 @@ def test_cli_slash_completer():
     assert "/model" in cmds
     # Check display metadata is populated
     mode_comp = next(c for c in completions if c.text == "/mode")
-    assert "ScopeGate" in mode_comp.display_meta_text
+    assert "execution mode" in mode_comp.display_meta_text
 
 
 def test_pipeline_get_middleware_by_name_and_type():
@@ -44,8 +44,9 @@ def test_cli_initialization_and_banner():
     cli = ScopeForgeCLI(mode="redteam", scope=["target.com", "*.target.com"])
     assert cli.sec_mode == "redteam"
     assert "target.com" in cli.current_scope
-    # ScopeGate removed from the default pipeline; mode lives on ApprovalGate.
-    assert cli.pipeline.get_scope_gate() is None
+    # ScopeGate removed entirely; scope lives on the pipeline, mode on ApprovalGate.
+    assert not hasattr(cli.pipeline, "get_scope_gate")
+    assert "target.com" in cli.pipeline.authorized_scopes
     assert cli.pipeline.get_middleware("ApprovalGateMiddleware").mode == "redteam"
 
     # Verify banner prints cleanly

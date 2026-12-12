@@ -2,6 +2,12 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.2] — 2026-12-13
+
+### ScopeGate Removed Entirely
+- **ScopeGate deleted, not just uninstalled from the pipeline**: `middleware/scope_gate.py` and `scripts/scopegate_ctl.py` removed; `pipeline.get_scope_gate()` gone. Nothing at the middleware layer blocks tool execution for scope reasons — the deterministic policy kernel (`policy.py::decide`) inside Egress/tools still enforces included scope, SSRF/metadata blocking, and zero-egress plan/artifacts modes, and `ApprovalGate` still gates sensitive actions. Authorized scopes now live on `pipeline.authorized_scopes` (seeded by `create_default_pipeline`, hydrated/persisted via engagement sync in `session.py`, edited via `/scope` in CLI/TUI and `add_authorized_scope`); `ScopeGateConfig` renamed `ScopeConfig` (legacy `scopegate.json` still readable).
+- **Tests/docs**: gate unit tests rewritten against the policy kernel (`test_policy_kernel_*`, kernel loopback matrix); new `test_no_scopegate.py` guards module/pipeline absence. 281 Python + 38 TypeScript green.
+
 ## [1.5.1] — 2026-12-12
 
 ### Revert to v1.4.7 Codebase

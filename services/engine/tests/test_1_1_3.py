@@ -58,24 +58,36 @@ def test_kernel_dns_to_loopback_not_exempt():
     assert not d.allowed and not d.approval_required
 
 
-def test_scopegate_loopback_matrix():
-    from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
+def test_loopback_matrix_kernel():
+    """Post-ScopeGate-removal: loopback matrix enforced by policy.decide."""
+    from scopeforge_engine.policy import Action, Policy, decide
 
-    live = ScopeGateMiddleware(authorized_scopes=[], mode="live")
-    plan = ScopeGateMiddleware(authorized_scopes=[], mode="plan")
+    policy = _live_policy()
     cases = [
-        ("curl -s http://127.0.0.1:8000/api", True),
-        ("curl -s http://localhost:3000/", True),
-        ("curl -s http://[::1]:8000/", True),
-        ("curl -s http://192.168.1.5/x", False),
-        ("curl -s http://example.com/x", False),
-        ("curl -s http://169.254.169.254/latest/meta-data/", False),
+        ("http://127.0.0.1:8000/api", True),
+        ("http://localhost:3000/", True),
+        ("http://[::1]:8000/", True),
+        ("http://192.168.1.5/x", False),
+        ("http://example.com/x", False),
+        ("http://169.254.169.254/latest/meta-data/", False),
     ]
-    for cmd, want in cases:
-        ok, _r, _m = live.before_tool("bash_cli", {"command": cmd}, {})
-        assert ok is want, cmd
-    ok, *_ = plan.before_tool("bash_cli", {"command": "curl -s http://127.0.0.1:8000/"}, {})
-    assert ok is False
+    resolver = lambda h: ["127.0.0.1"] if h in ("127.0.0.1", "localhost", "::1") else ["93.184.216.34"]  # noqa: E731
+    for url, want in cases:
+        d = decide(Action(kind="http.request", method="GET", url=url, impact="R3"), policy, resolver=resolver)
+        if want:
+            assert d.allowed or d.approval_required, (url, d.explain())
+        else:
+            assert not d.allowed and not d.approval_required, (url, d.explain())
+
+    plan_policy = Policy(
+        mode="plan", include=[],
+        policy_source="test-engagement",
+        retrieved_at=datetime.now(timezone.utc).isoformat(),
+    )
+    d = decide(
+        Action(kind="http.request", method="GET", url="http://127.0.0.1:8000/", impact="R3"),
+        plan_policy, resolver=lambda h: ["127.0.0.1"])
+    assert not d.allowed and not d.approval_required  # zero egress in plan mode
 
 
 # -- P0-2 background lifecycle -------------------------------------------------

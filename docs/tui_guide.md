@@ -20,7 +20,7 @@ The ScopeForge Terminal UI is a keyboard-first, high-density terminal interface 
 │  🤖 [SupervisorAgent]                                       │ 15:32:01 Sup -> Recon [TASK]  │
 │  Validating scope boundaries and dispatching ReconAgent...  │ 15:32:02 Recon -> Audit [RES] │
 │                                                             │                               │
-│  ⚙ Tool Call: recon_port_scan(target="authorized.example")  │ ScopeGate Policy              │
+│  ⚙ Tool Call: recon_port_scan(target="authorized.example")  │ Policy Kernel              │
 │  -> [SUCCESS] Discovered ports: 80, 443, 8080               │ - Mode: PLAN                  │
 │                                                             │ - Auth: authorized.example    │
 │  ⇄ A2A Protocol: ReconAgent -> AuditAgent [EVIDENCE_SHARING]│                               │
@@ -81,7 +81,7 @@ Located at the very top of your terminal:
 | **`/pr`** | `/pr` | Generate formatted GitHub Pull Request description template |
 | `/help` | `/help` | Open the interactive documentation cheat sheet |
 | `/model` | `/model [name]` | Switch LLM or open interactive model picker table |
-| `/mode` | `/mode <plan\|artifacts\|live>` | Change ScopeGate policy execution mode |
+| `/mode` | `/mode <plan\|artifacts\|live>` | Change policy execution mode |
 | `/agent` | `/agent <name>` | Direct task to `dev`, `recon`, `audit`, `exploit`, `report` |
 | `/skill` | `/skill [list\|<name>]` | Discover or toggle specialized agent skills |
 | `/mcp` | `/mcp [list\|add\|enable]` | Manage Model Context Protocol external servers |
@@ -91,7 +91,7 @@ Located at the very top of your terminal:
 | `/rag` | `/rag <query>` | Query LlamaIndex cybersecurity store (OWASP, CVEs, RoE) |
 | `/rag ingest` | `/rag ingest <path>` | Ingest a local advisory or document into RAG |
 | `/wiki` | `/wiki` | Open interactive persistent memory editor |
-| `/scope` | `/scope [add <target>]` | View or add target domains to ScopeGate allowlist |
+| `/scope` | `/scope [add <target>]` | View or add target domains to the authorized-scope allowlist |
 | `/findings` | `/findings` | View all discovered vulnerabilities and CVSS scores |
 | `/report` | `/report` | Compile and export full SecOps report |
 | `/clear` | `/clear` | Clear chat log |
@@ -134,7 +134,7 @@ Launch via `/model` or `/config model`. It is a single modal with two views — 
 
 1. **Skills**: Discovered skills from `.scopeforge/skills/`, descriptions, and trigger keywords.
 2. **Agents & A2A**: Multi-agent team roster and real-time cryptographically signed A2A message bus.
-3. **Scope & Policy**: ScopeGate boundary allowlist, forbidden patterns (`*.gov`, `*.mil`), and active mode.
+3. **Scope & Policy**: policy-kernel boundary allowlist, forbidden patterns (`*.gov`, `*.mil`), and active mode.
 4. **Wiki & Memory**: User preferences (`preferences.md`), targets, and pentest playbooks.
 5. **RAG Store**: LlamaIndex document index counter, status, and interactive query preview.
 6. **MCP Protocol**: Connected Model Context Protocol servers and tool status.

@@ -176,7 +176,7 @@ ScopeForge will instantly register the provider, set its endpoint to `https://op
 
 ## 3. General LLM Q&A Mode
 
-While ScopeForge has high-performance cybersecurity agents and ScopeGate protection, it also serves as a **first-class general AI coding & knowledge assistant**.
+While ScopeForge has high-performance cybersecurity agents and policy-kernel protection, it also serves as a **first-class general AI coding & knowledge assistant**.
 
 ### How Routing Works
 - **General Queries**: When your question is about software engineering, programming, computer science, mathematics, architecture, or general knowledge, the **Supervisor** directly responds using the full reasoning capabilities of your active model (Claude 3.5 Sonnet, DeepSeek R1, GPT-4o, etc.).
@@ -215,7 +215,7 @@ Output:
 - Active model & provider
 - Temperature & max token limits
 - Execution safety mode (`PLAN`, `ARTIFACTS`, `LIVE`)
-- Authorized ScopeGate targets
+- Authorized scope targets
 - Active skills & RAG index status
 
 Check session token counters and cost telemetry:

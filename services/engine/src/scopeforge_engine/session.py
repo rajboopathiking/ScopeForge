@@ -177,74 +177,20 @@ class HarnessSession:
         session_mode: Optional[str] = None,
         included_assets: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Persist current ScopeGate rules/mode into engagement.json + run-state.json.
+        """Persist current mode/scope into engagement.json + run-state.json.
 
-        Without a ScopeGate in the pipeline (post-removal default), the
-        caller's ``session_mode``/``included_assets`` are persisted directly
-        so resume still restores mode and scope display state.
+        Caller's ``session_mode``/``included_assets`` (or the pipeline's
+        authorized scopes) are persisted directly so resume restores mode
+        and scope display state.
         """
-        gate = pipeline.get_scope_gate()
-        if gate is None:
-            eff_mode = (session_mode or "plan").lower()
-            canon_mode = canonical_run_mode(eff_mode)
-            patch: Dict[str, Any] = {"mode": canon_mode, "session_mode": eff_mode}
-            if included_assets is not None:
-                patch["included_assets"] = list(included_assets)
-            updated_eng = self.store.set_engagement(run_id, patch)
-            self.store.update_run(run_id, mode=canon_mode, session_mode=eff_mode)
-            return updated_eng
-
-        eff_mode = (session_mode or gate.mode or "plan").lower()
+        eff_mode = (session_mode or "plan").lower()
         canon_mode = canonical_run_mode(eff_mode)
-        eng = self.store.get_engagement(run_id)
-        built = gate.build_policy()
-
-        existing_source = str(eng.get("policy_source") or "")
-        preserve_external_policy = bool(
-            existing_source
-            and not existing_source.startswith("operator:")
-            and isinstance(eng.get("policy"), dict)
-            and eng["policy"].get("include")
-        )
-
-        patch: Dict[str, Any] = {
-            "mode": canon_mode,
-            "session_mode": eff_mode,
-        }
-
-        if not preserve_external_policy:
-            budgets = dict(eng.get("budgets") or {})
-            if canon_mode == "live":
-                budgets = {**built.budgets, **budgets}
-                if budgets.get("requests_total") is None:
-                    budgets["requests_total"] = 500
-            else:
-                budgets["requests_total"] = 0
-
-            patch.update(
-                {
-                    "policy_source": existing_source or "operator:session",
-                    "policy_retrieved_at": eng.get("policy_retrieved_at") or utcnow(),
-                    "included_assets": [_rule_to_asset(r) for r in built.include],
-                    "exclusions": [_rule_to_asset(r) for r in built.exclude],
-                    "permitted_methods": list(built.methods_allow),
-                    "prohibited_methods": list(built.methods_deny),
-                    "budgets": budgets,
-                    "request_budget": budgets.get("requests_total", 0),
-                    "policy": {
-                        "include": [_rule_to_dict(r) for r in built.include],
-                        "exclude": [_rule_to_dict(r) for r in built.exclude],
-                        "budgets": budgets,
-                        "impact": dict(built.impact),
-                    },
-                }
-            )
-            if canon_mode == "live" and (not eng.get("authorization_basis") or "unspecified" in str(eng.get("authorization_basis"))):
-                patch["authorization_basis"] = "operator-authorized interactive session"
-        else:
-            existing_pol = dict(eng.get("policy") or {})
-            patch["policy"] = existing_pol
-
+        patch: Dict[str, Any] = {"mode": canon_mode, "session_mode": eff_mode}
+        assets = included_assets
+        if assets is None:
+            assets = list(getattr(pipeline, "authorized_scopes", []) or [])
+        if assets:
+            patch["included_assets"] = list(assets)
         updated_eng = self.store.set_engagement(run_id, patch)
         self.store.update_run(run_id, mode=canon_mode, session_mode=eff_mode)
         return updated_eng
@@ -260,41 +206,17 @@ class HarnessSession:
         """Apply RunStore engagement policy/mode to pipeline (explicit CLI flags win)."""
         run = self.store.get_run(run_id)
         eng = self.store.get_engagement(run_id)
-        gate = pipeline.get_scope_gate()
-
         eff_mode = (cli_mode or eng.get("session_mode") or run.get("mode") or "plan").lower()
-        canon_mode = canonical_run_mode(eff_mode)
-
-        if gate is not None:
-            if cli_scope:
-                gate.authorized_scopes.clear()
-                for target in cli_scope:
-                    gate.add_scope(target)
-                pipeline.set_mode(eff_mode)
-                self.sync_policy_to_run(run_id, pipeline, session_mode=eff_mode)
-            else:
-                pol = policy_from_engagement({**eng, "mode": canon_mode})
-                if pol.include or pol.exclude:
-                    gate.set_policy(pol)
-                else:
-                    gate.authorized_scopes.clear()
-                    for asset in eng.get("included_assets", []) or []:
-                        if str(asset).strip():
-                            gate.add_scope(str(asset).strip())
-                pipeline.set_mode(eff_mode)
-                if cli_mode:
-                    self.sync_policy_to_run(run_id, pipeline, session_mode=eff_mode)
-            scopes = sorted(gate.authorized_scopes)
-        else:
-            pipeline.set_mode(eff_mode)
-            scopes = list(cli_scope or eng.get("included_assets", []) or [])
-            if cli_mode:
-                # Mirror the gate branch: an explicit --mode override on
-                # resume persists (without wiping stored scope assets).
-                self.sync_policy_to_run(
-                    run_id, pipeline, session_mode=eff_mode,
-                    included_assets=list(cli_scope) if cli_scope else None,
-                )
+        pipeline.set_mode(eff_mode)
+        scopes = list(cli_scope or eng.get("included_assets", []) or [])
+        pipeline.authorized_scopes = list(scopes)
+        if cli_mode:
+            # An explicit --mode override on resume persists (without wiping
+            # stored scope assets when no explicit scope was given).
+            self.sync_policy_to_run(
+                run_id, pipeline, session_mode=eff_mode,
+                included_assets=list(cli_scope) if cli_scope else None,
+            )
 
         return eff_mode, scopes
 
@@ -560,7 +482,7 @@ class HarnessSession:
         return out
 
     def import_policy_file(self, run_id: str, file_path: str, pipeline: MiddlewarePipeline) -> Policy:
-        """Load JSON/TOML policy file, bind it to RunStore engagement, and enforce on ScopeGate."""
+        """Load JSON/TOML policy file, bind it to RunStore engagement and the pipeline scopes."""
         p = Path(file_path)
         if not p.is_file():
             raise ValidationError(f"Policy file not found: {file_path}")
@@ -578,9 +500,8 @@ class HarnessSession:
         if isinstance(doc, dict) and isinstance(doc.get("policy"), dict):
             doc = doc["policy"]
         policy = Policy.load(doc)
-        gate = pipeline.get_scope_gate()
-        if gate is not None:
-            gate.set_policy(policy)
+        pipeline.explicit_policy = policy
+        pipeline.authorized_scopes = [r.host for r in policy.include if getattr(r, "host", "")]
         pipeline.set_mode(policy.mode)
 
         self.store.set_engagement(
@@ -1024,11 +945,10 @@ def execute_workflow_command(
         if sub == "import" and len(args) > 1:
             try:
                 pol = session.import_policy_file(rid, args[1], pipeline)
-                gate = pipeline.get_scope_gate()
                 out["mode"] = pol.mode
                 out["scope"] = (
-                    sorted(gate.authorized_scopes) if gate
-                    else [r.host for r in pol.include if getattr(r, "host", "")]
+                    sorted(getattr(pipeline, "authorized_scopes", []) or [])
+                    or [r.host for r in pol.include if getattr(r, "host", "")]
                 )
                 out["markdown"] = (
                     f"✓ Imported policy `{pol.program_name}` into run `{rid}`\n"

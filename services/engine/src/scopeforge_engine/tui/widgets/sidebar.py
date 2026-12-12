@@ -1,4 +1,4 @@
-"""Sidebar widget with tabs for Multi-Agent, A2A feed, ScopeGate, Wiki, RAG, and MCP."""
+"""Sidebar widget with tabs for Multi-Agent, A2A feed, Policy, Wiki, RAG, and MCP."""
 from __future__ import annotations
 
 import json
@@ -94,7 +94,7 @@ class SidebarWidget(Widget):
 
             # Tab 2: Scope & Rules
             with TabPane("Scope & Policy", id="tab-scope"):
-                yield Label("[bold cyan]ScopeGate Policy Enforcer[/]")
+                yield Label("[bold cyan]Policy Enforcer[/]")
                 yield Static(
                     "[bold]Execution Modes:[/]\n"
                     " [green]• PLAN[/]: Passive (0 packets)\n"

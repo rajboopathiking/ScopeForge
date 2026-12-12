@@ -2,7 +2,7 @@
 
 Provides a fast, minimalist, interactive terminal interface running in native
 terminal scrollback with streaming markdown, dynamic tool execution cards,
-inline ScopeGate human-in-the-loop (HITL) authorization, and slash commands.
+inline policy human-in-the-loop (HITL) authorization, and slash commands.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from . import __version__
 from .a2a.bus import A2ABus
 from .a2a.protocol import A2AIntent
 from .agents.graph import MultiAgentSecOpsOrchestrator, _clean_tool_call_text, compact_chat_history
-from .config.loader import ScopeGateConfig
+from .config.loader import ScopeConfig
 from .llm_providers.manager import ProviderManager
 from .llm_providers.models import ProviderType
 from .mcp_bridge import MCPBridge
@@ -276,7 +276,7 @@ class ScopeForgeSlashCompleter(Completer):
 
     COMMANDS = [
         ("/help", "Show all available commands, modes, and shortcuts"),
-        ("/mode", "Switch ScopeGate mode (plan, redteam, blueteam, audit, live)"),
+        ("/mode", "Switch execution mode (plan, redteam, blueteam, audit, live)"),
         ("/model", "View or switch active LLM provider and model"),
         ("/model add", "Register a custom LLM model (interactive wizard or inline)"),
         ("/config", "View or update provider settings (key, model, base URL)"),
@@ -365,8 +365,8 @@ class ScopeForgeCLI:
         self.a2a_bus = A2ABus(log_path=self.store_root / "a2a_log.jsonl")
         self.skill_mgr = SkillManager(skills_dir=self.store_root / "skills")
 
-        # 2. ScopeGate & Pipeline Configuration
-        gate_cfg = ScopeGateConfig.load()
+        # 2. Scope & Pipeline Configuration
+        gate_cfg = ScopeConfig.load()
         if scope:
             self.current_scope = list(scope)
         elif gate_cfg.scopes:
@@ -506,7 +506,7 @@ class ScopeForgeCLI:
         self.console.print(
             Panel(
                 req_body,
-                title="[bold yellow]⚠️ ScopeGate HITL: Security Action Authorization[/]",
+                title="[bold yellow]⚠️ Policy HITL: Security Action Authorization[/]",
                 border_style="yellow",
                 box=ROUNDED,
             )
@@ -612,7 +612,7 @@ class ScopeForgeCLI:
             f"[bold bright_cyan]⚡ ScopeForge[/bold bright_cyan] [bold white]v{__version__}[/] "
             f"[dim]· Autonomous Agent Harness & Coding Assistant[/dim]\n\n"
             f"[bold]Model:[/]    [bold white]{active_cfg.name}[/] [dim]({_display_model_id(active_cfg)})[/dim]\n"
-            f"[bold]Mode:[/]     [bold {mode_color}][{self.sec_mode.upper()}][/] [dim](ScopeGate RoE sandbox)[/dim]\n"
+            f"[bold]Mode:[/]     [bold {mode_color}][{self.sec_mode.upper()}][/] [dim](Policy RoE sandbox)[/dim]\n"
             f"[bold]Scope:[/]    {scope_display}\n"
             f"[bold]Run:[/]      {run_display}\n"
             f"[bold]Dir:[/]      [dim]{cwd_str}[/]\n"
@@ -971,7 +971,7 @@ class ScopeForgeCLI:
 
         elif cmd == "/mode":
             if not args:
-                self.console.print(f"[bold]Current ScopeGate Mode:[/] [bold cyan]{self.sec_mode.upper()}[/]")
+                self.console.print(f"[bold]Current Execution Mode:[/] [bold cyan]{self.sec_mode.upper()}[/]")
                 self.console.print("[dim]Options: plan, artifacts, audit, redteam, blueteam, live[/dim]")
             else:
                 target_mode = args[0].lower()
@@ -981,7 +981,7 @@ class ScopeForgeCLI:
                     self.pipeline.set_mode(target_mode)
                     if self.run_id:
                         self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=target_mode)
-                    self.console.print(f"[dim green]✓ ScopeGate mode switched to:[/] [bold]{target_mode.upper()}[/]")
+                    self.console.print(f"[dim green]✓ Execution mode switched to:[/] [bold]{target_mode.upper()}[/]")
                 else:
                     self.console.print(f"[bold red]Unknown mode:[/] {target_mode}. Choose from: {', '.join(valid_modes)}")
 
@@ -1006,11 +1006,10 @@ class ScopeForgeCLI:
                 self._show_scope()
             else:
                 sub = args[0].lower()
-                gate = self.pipeline.get_scope_gate()
                 if sub == "remove" and len(args) > 1:
                     target = args[1].strip()
-                    if gate:
-                        gate.remove_scope(target)
+                    self.pipeline.authorized_scopes = [
+                        s for s in self.pipeline.authorized_scopes if s != target]
                     self.current_scope = [s for s in self.current_scope if s != target]
                     if self.run_id:
                         self.session_mgr.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
@@ -1018,8 +1017,15 @@ class ScopeForgeCLI:
                 else:
                     target = args[1].strip() if (sub == "add" and len(args) > 1) else args[0].strip()
                     try:
-                        if gate:
-                            gate.add_scope(target)
+                        from .policy import clean_host, is_forbidden_host
+
+                        _host = clean_host(target)
+                        _forb, _why = is_forbidden_host(_host)
+                        if _forb:
+                            raise ValueError(_why)
+                        _entry = target if "://" in target else _host
+                        if _entry not in self.pipeline.authorized_scopes:
+                            self.pipeline.authorized_scopes.append(_entry)
                         if target not in self.current_scope:
                             self.current_scope.append(target)
                         if self.run_id:
@@ -1097,7 +1103,7 @@ class ScopeForgeCLI:
                 content = (
                     "# ScopeForge Project Guidelines\n\n"
                     "## Operational Rules\n"
-                    "- Maintain strict ScopeGate boundaries.\n"
+                    "- Maintain strict policy boundaries.\n"
                     "- Only test authorized targets.\n"
                     "- Verify findings with falsifiable proof-of-concept before reporting.\n"
                 )
@@ -1331,7 +1337,7 @@ class ScopeForgeCLI:
 
         # Category: Navigation & Execution
         table.add_row("/help", "Navigation", "Show this command reference")
-        table.add_row("/mode [plan|audit|live]", "Execution RoE", "Switch ScopeGate sandbox (plan, audit, redteam, live)")
+        table.add_row("/mode [plan|audit|live]", "Execution RoE", "Switch execution sandbox (plan, audit, redteam, live)")
         table.add_row("/agent [name]", "Multi-Agent", "Route directly to recon, audit, exploit, dev")
         table.add_row("/clear", "Terminal", "Clear terminal screen and redraw status banner")
         table.add_row("/tui", "Terminal", "Switch to full-screen multi-pane Textual dashboard")
@@ -1350,7 +1356,7 @@ class ScopeForgeCLI:
         table.add_row("/doctor", "Diagnostics", "Check environment, platform, models, and tools")
 
         # Category: Memory & Discovery
-        table.add_row("/scope [target]", "ScopeGate", "Inspect, add, or remove authorized domain/IP targets")
+        table.add_row("/scope [target]", "Policy", "Inspect, add, or remove authorized domain/IP targets")
         table.add_row("/run [subcommand]", "RunStore", "list | status | new | use <id> | close | export")
         table.add_row("/resume [run_id]", "RunStore", "Restore RunStore history, scope, mode, and findings")
         table.add_row("/case [subcommand]", "ProofGate", "list | show <id> | new ... | verify <id> | promote <id>")
@@ -1577,12 +1583,11 @@ class ScopeForgeCLI:
             self.console.print("[yellow]Usage: /config set <key|model|base> <value>[/yellow]")
 
     def _show_scope(self):
-        """Display ScopeGate authorization matrix table."""
-        gate = self.pipeline.get_scope_gate()
-        scopes = sorted(list(gate.authorized_scopes)) if gate else self.current_scope
+        """Display authorization matrix table."""
+        scopes = sorted(getattr(self.pipeline, "authorized_scopes", []) or []) or self.current_scope
 
         table = Table(
-            title="[bold white]🛡️ ScopeGate Authorization Matrix[/bold white]",
+            title="[bold white]🛡️ Authorization Matrix[/bold white]",
             box=ROUNDED,
             border_style="yellow",
             show_header=True,
@@ -1610,7 +1615,7 @@ class ScopeForgeCLI:
                 s,
                 p_type,
                 mode_str,
-                "Strict ScopeGate RoE",
+                "Strict Policy RoE",
             )
 
         self.console.print()
@@ -1635,7 +1640,7 @@ class ScopeForgeCLI:
         table.add_row("Total Session Tokens", f"{self.total_tokens:,}", "Estimated prompt + completion tokens")
         table.add_row("Estimated Cost", f"${self.estimated_cost:.4f}", "Based on provider token rates")
         table.add_row("Active Model", active_cfg.name, f"{active_cfg.provider.value} / {active_cfg.model}")
-        table.add_row("Execution Mode", f"[{self.sec_mode.upper()}]", "ScopeGate sandbox policy")
+        table.add_row("Execution Mode", f"[{self.sec_mode.upper()}]", "Policy sandbox enforcement")
         table.add_row("History Turns", f"{len(self.chat_history)} messages", "Conversation context window")
 
         self.console.print()
@@ -1686,9 +1691,9 @@ class ScopeForgeCLI:
             prov_status,
             f"{active_cfg.provider.value} / {active_cfg.model} @ {active_cfg.api_base or 'default'}",
         )
-        # ScopeGate
+        # Policy kernel
         table.add_row(
-            "ScopeGate",
+            "Policy Kernel",
             f"Mode [{self.sec_mode.upper()}]",
             "[bold green]● ACTIVE[/]",
             f"{len(self.current_scope)} authorized targets: {', '.join(self.current_scope[:3])}",
@@ -1964,7 +1969,7 @@ def main():
         "--mode",
         default=None,
         choices=["plan", "artifacts", "audit", "redteam", "blueteam", "live"],
-        help="ScopeGate operational mode (default: plan, or restored run mode on --resume)",
+        help="Execution mode (default: plan, or restored run mode on --resume)",
     )
     parser.add_argument(
         "--run",

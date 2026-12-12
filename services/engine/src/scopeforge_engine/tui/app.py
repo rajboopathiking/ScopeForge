@@ -13,7 +13,7 @@ from textual.widgets import RichLog
 from ..a2a.bus import A2ABus
 from ..a2a.protocol import A2AIntent, A2AMessage
 from ..agents.graph import MultiAgentSecOpsOrchestrator, compact_chat_history
-from ..config.loader import ScopeGateConfig
+from ..config.loader import ScopeConfig
 from ..llm_providers.manager import ProviderManager
 from ..mcp_bridge import MCPBridge
 from ..middleware.approval import execute_permissions_command
@@ -84,7 +84,7 @@ class ScopeForgeTUIApp(App):
         self.a2a_bus = A2ABus(log_path=self.store_root / "a2a_log.jsonl")
         self.skill_mgr = SkillManager(skills_dir=self.store_root / "skills")
 
-        gate_cfg = ScopeGateConfig.load()
+        gate_cfg = ScopeConfig.load()
         self.sec_mode = "plan"
         self.current_scope = list(gate_cfg.scopes) if gate_cfg.scopes else []
         self.pipeline = create_default_pipeline(
@@ -916,7 +916,7 @@ class ScopeForgeTUIApp(App):
                 f"- **API Base URL**: `{base_url}`\n"
                 f"- **Sampling Temperature**: `{active_cfg.temperature}`\n"
                 f"- **Max Generation Tokens**: `{active_cfg.max_tokens}`\n"
-                f"- **Guardrail Mode**: `{self.sec_mode.upper()}` (ScopeGate Enforced)\n"
+                f"- **Guardrail Mode**: `{self.sec_mode.upper()}` (Policy Enforced)\n"
                 f"- **Target Scopes**: `{', '.join(self.current_scope)}`\n"
                 f"- **RAG Store**: LlamaIndex ({len(self.rag.documents)} SecOps docs indexed)\n"
                 f"- **Active Skills**: `{', '.join(self.skill_mgr.active_skills) or 'None (auto-routing)'}`\n\n"
@@ -944,7 +944,7 @@ class ScopeForgeTUIApp(App):
         elif action == "/status":
             status_text = (
                 "⚡ **ScopeForge Mission Status:**\n\n"
-                f"- **Execution Mode**: `{self.sec_mode.upper()}` (ScopeGate Enforced)\n"
+                f"- **Execution Mode**: `{self.sec_mode.upper()}` (Policy Enforced)\n"
                 f"- **Active Model**: `{self.provider_mgr.active_provider_name}`\n"
                 f"- **Primary Target**: `{self.current_scope[0] if self.current_scope else 'None'}`\n"
                 f"- **Agent Team**: `Supervisor`, `ReconAgent`, `AuditAgent`, `ExploitAgent`, `ReportAgent`\n"
@@ -963,19 +963,18 @@ class ScopeForgeTUIApp(App):
                         self.current_scope.append(target)
                     if self.run_id:
                         self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
-                    chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Added `{target}` to authorized scope targets.")
+                    chat.add_agent_message("Supervisor", f"🛡 **Policy:** Added `{target}` to authorized scope targets.")
                     self._sync_header()
                 except ValueError as exc:
-                    chat.add_agent_message("Supervisor", f"✗ **ScopeGate:** {exc}")
+                    chat.add_agent_message("Supervisor", f"✗ **Policy:** {exc}")
             elif len(parts) > 2 and parts[1].lower() == "remove":
                 target = parts[2]
-                gate = self.pipeline.get_scope_gate()
-                if gate:
-                    gate.remove_scope(target)
+                self.pipeline.authorized_scopes = [
+                    s for s in self.pipeline.authorized_scopes if s != target]
                 self.current_scope = [s for s in self.current_scope if s != target]
                 if self.run_id:
                     self.session.sync_policy_to_run(self.run_id, self.pipeline, session_mode=self.sec_mode, included_assets=list(self.current_scope))
-                chat.add_agent_message("Supervisor", f"🛡 **ScopeGate:** Removed `{target}` from authorized scope targets.")
+                chat.add_agent_message("Supervisor", f"🛡 **Policy:** Removed `{target}` from authorized scope targets.")
                 self._sync_header()
             else:
                 scope_list = "\n".join(f"- `{s}`" for s in self.current_scope) or "- *(empty — unknown is denied until configured)*"
@@ -1056,7 +1055,7 @@ class ScopeForgeTUIApp(App):
 
 ## Code Conventions
 - Strict typing, async/await for I/O and graph transitions.
-- All external tool executions must pass through ScopeGate middleware.
+- All external tool executions must pass through the policy kernel (ApprovalGate + Policy decide).
 - Never output unsanitized secrets or unredacted API tokens.
 """
                 try:
@@ -1154,7 +1153,7 @@ class ScopeForgeTUIApp(App):
                 f"- **Python Version**: `{platform.python_version()}` ({sys.executable})\n"
                 f"- **Platform**: `{platform.system()} {platform.release()}`\n"
                 f"- **Active Model**: `{active_cfg.name}` (`{active_cfg.provider.value}` / `{active_cfg.model}`)\n"
-                f"- **Execution Mode**: `{self.sec_mode.upper()}` (ScopeGate Enforced)\n"
+                f"- **Execution Mode**: `{self.sec_mode.upper()}` (Policy Enforced)\n"
                 f"- **Authorized Scopes**: `{', '.join(self.current_scope)}`\n"
                 f"- **Discovered Skills**: `{len(self.skill_mgr.list_skills())}` skills loaded\n"
                 f"- **MCP Servers**: `{sum(1 for s in self.mcp.list_servers() if s['enabled'])}/{len(self.mcp.list_servers())}` enabled (registered)\n"
@@ -1175,7 +1174,7 @@ class ScopeForgeTUIApp(App):
                 "- Enabled `SCOPEFORGE.md` project memory autoloading.\n\n"
                 "## Verification\n"
                 "- All engine tests passing.\n"
-                "- ScopeGate boundary checks validated.\n"
+                "- Policy boundary checks validated.\n"
             )
             chat.add_agent_message("Supervisor", pr_template)
 
@@ -1198,7 +1197,7 @@ class ScopeForgeTUIApp(App):
             if not plan_text:
                 chat.add_agent_message("Supervisor", "Usage: `/plan <objective>` — plan out multi-step strategy with safety bounds.")
                 return
-            chat.add_agent_message("Supervisor", f"📋 **Planning Mode:** Analyzing `{plan_text}` under ScopeGate RoE guidelines...")
+            chat.add_agent_message("Supervisor", f"📋 **Planning Mode:** Analyzing `{plan_text}` under policy RoE guidelines...")
             self.run_agent_task(f"Plan a structured step-by-step implementation for: {plan_text}")
 
         elif action == "/tasks":

@@ -51,7 +51,7 @@ built with **Python Textual**, **LangChain**, **LangGraph**, **LlamaIndex RAG**,
 - `/doctor`: Run full system diagnostic check (Python, git, LLM, MCP, audit log)
 - `/pr`: Generate formatted GitHub Pull Request description template
 - `/model [name]`: Switch active LLM or open interactive model picker
-- `/mode <plan|artifacts|live>`: Change execution mode (ScopeGate policy guarded)
+- `/mode <plan|artifacts|live>`: Change execution mode (policy guarded)
 - `/agent <name>`: Route next mission to a specialist (`dev`, `recon`, `audit`, `exploit`, `report`)
 - `/skill [list|name|install <url>]`: Discover, toggle, or install skills (`/skill install <git-url>`)
 - `/mcp [list|add|enable|disable|tools]`: Manage MCP servers & inspect active tools (`/mcp tools`)
@@ -61,7 +61,7 @@ built with **Python Textual**, **LangChain**, **LangGraph**, **LlamaIndex RAG**,
 - `/rag <query>`: Query cybersecurity knowledge base (OWASP, CVEs, playbooks)
 - `/rag ingest <path>`: Ingest a security advisory or document into the LlamaIndex store
 - `/wiki`: Open LLM Wiki and user preferences memory editor
-- `/scope [add <target>]`: View or add authorized target domains/IPs to ScopeGate
+- `/scope [add <target>]`: View or add authorized target domains/IPs to scope
 - `/findings`: Display list of confirmed vulnerabilities
 - `/report`: Export full SecOps assessment report with CVSS ratings
 - `/clear`: Clear conversation view
@@ -72,11 +72,11 @@ built with **Python Textual**, **LangChain**, **LangGraph**, **LlamaIndex RAG**,
 ### 🧠 Skills & MCP Customization
 
 - **Skills Directory**: Place custom skills in `.scopeforge/skills/<skill-name>/SKILL.md`. Include YAML frontmatter with `name`, `description`, and `triggers`. Skills are auto-activated based on user prompts.
-- **MCP Servers**: Configure in `.scopeforge/mcp.json` or use `/mcp add <name> <cmd>`. MCP tools are automatically wrapped with ScopeGate security policy validation.
+- **MCP Servers**: Configure in `.scopeforge/mcp.json` or use `/mcp add <name> <cmd>`. MCP tools are automatically wrapped with policy-kernel security validation.
 
 ---
 
-### 🛡 Execution Modes & ScopeGate Policy
+### 🛡 Execution Modes & Policy
 
 - **PLAN** (Green): Modeling, hypothesis design, SAST audit. Target contact is strictly prohibited (0 packets).
 - **ARTIFACTS** (Yellow): Offline analysis of local PCAPs, HAR logs, source code.

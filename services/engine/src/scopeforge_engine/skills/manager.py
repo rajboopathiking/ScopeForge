@@ -16,7 +16,7 @@ DEFAULT_SKILLS = [
         "instructions": (
             "### Subdomain & Asset Discovery Methodology\n\n"
             "1. **Passive First**: Query Certificate Transparency logs (crt.sh) and public DNS records before active probing.\n"
-            "2. **Boundary Validation**: Check every discovered hostname against the ScopeGate authorized target list.\n"
+            "2. **Boundary Validation**: Check every discovered hostname against the authorized target list.\n"
             "3. **CNAME Mapping**: Check for dangling DNS records (e.g. GitHub Pages, S3, Heroku) pointing to unallocated resources (Subdomain Takeover risk).\n"
             "4. **Telemetry Preservation**: Save discovered domain lists into `.scopeforge/evidence/`."
         ),
@@ -54,7 +54,7 @@ DEFAULT_SKILLS = [
             "1. **Header Normalization**: Test header casing and duplicate header behavior (e.g. `Transfer-Encoding`, `Host`).\n"
             "2. **Hop-by-Hop Headers**: Check if `Connection: close, X-Forwarded-For` strips downstream authentication headers.\n"
             "3. **Path Traversal Deltas**: Compare origin behavior for URI encoded sequences (`%2e%2e%2f`, `..;/`).\n"
-            "4. **ScopeGate Check**: Verify origin target remains within authorized engagement boundaries."
+            "4. **Policy Check**: Verify origin target remains within authorized engagement boundaries."
         ),
     },
     {

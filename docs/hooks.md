@@ -38,7 +38,7 @@ Source: `services/engine/src/scopeforge_engine/hooks.py` · wired in
 | Event | Fires | Payload (stdin JSON) |
 |---|---|---|
 | `SessionStart` | Once, first turn of a session (lazy) | `{event, cwd, mode, run_id}` |
-| `PreToolUse` | Before ScopeGate/Approval, every tool call | `{event, tool_name, tool_args, agent, cwd}` |
+| `PreToolUse` | Before policy/approval checks, every tool call | `{event, tool_name, tool_args, agent, cwd}` |
 | `PostToolUse` | After successful tool execution | `{event, tool_name, tool_args, agent, cwd, result_preview}` |
 | `Stop` | Finally-block at end of every turn | `{event, cwd, mode, run_id}` |
 

@@ -10,7 +10,6 @@ from scopeforge_engine.llm_providers.models import ProviderType
 from scopeforge_engine.middleware.audit import AuditLoggingMiddleware
 from scopeforge_engine.middleware.pipeline import MiddlewarePipeline
 from scopeforge_engine.middleware.redaction import RedactionMiddleware
-from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
 from scopeforge_engine.rag.engine import LlamaSecRAG
 from scopeforge_engine.sec_tools.tools import (
     cve_advisory_search,
@@ -84,27 +83,37 @@ def test_custom_provider_normalization_and_deduplication():
     mgr.save_config()
 
 
-def test_scopegate_middleware():
-    gate = ScopeGateMiddleware(
-        authorized_scopes=["authorized.example"],
-        mode="plan",
-        resolver=lambda _h: ["93.184.215.14"],
-    )
+def test_policy_kernel_scope_enforcement():
+    """Post-ScopeGate-removal: policy.decide enforces mode + included scope."""
+    from datetime import datetime, timezone
 
-    # In plan mode, network tools must be rejected
-    proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "authorized.example"}, {})
-    assert not proceed
-    assert "PLAN" in reason
+    from scopeforge_engine.policy import Action, AssetRule, Policy, decide
 
-    # Switch to live mode
-    gate.set_mode("live")
-    proceed, _, _ = gate.before_tool("recon_port_scan", {"target": "authorized.example"}, {})
-    assert proceed
+    def _policy(mode, include):
+        return Policy(
+            mode=mode, include=include, policy_source="test",
+            retrieved_at=datetime.now(timezone.utc).isoformat())
+
+    def _decide(policy, url):
+        return decide(
+            Action(kind="http.request", method="GET", url=url, impact="R3"),
+            policy, resolver=lambda _h: ["93.184.215.14"])
+
+    # In plan mode, target contact is disabled (zero egress)
+    plan = _policy("plan", [AssetRule(host="authorized.example")])
+    d = _decide(plan, "http://authorized.example/")
+    assert not d.allowed and not d.approval_required
+    assert "mode=plan" in d.explain()
+
+    # In live mode with the host included, the request passes scope checks
+    live = _policy("live", [AssetRule(host="authorized.example")])
+    d = _decide(live, "http://authorized.example/")
+    assert d.allowed or d.approval_required
 
     # Out of scope target must be rejected
-    proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "unauthorized.badsite.com"}, {})
-    assert not proceed
-    assert "not in included scope" in reason.lower() or "blocked" in reason.lower()
+    d = _decide(live, "http://unauthorized.badsite.com/")
+    assert not d.allowed and not d.approval_required
+    assert "not in included scope" in d.explain().lower()
 
 
 def test_redaction_middleware():
@@ -661,7 +670,7 @@ def test_orchestrator_subagent_and_a2a_tools():
     assert "list_skills" in tool_map
     assert "add_mcp_server" in tool_map
     assert "list_mcp_servers" in tool_map
-    # Security fix: LLM must never be able to expand its own ScopeGate allowlist
+    # Security fix: LLM must never be able to expand its own policy allowlist
     assert "add_authorized_scope" not in tool_map
 
     # Test invoke_subagent for recon (blocked cleanly when out-of-scope, emits A2A handover)
@@ -820,31 +829,31 @@ async def test_long_running_goal_and_iterations_config():
         assert any("Autonomous Goal Activated" in msg.get("content", "") for msg in chat.transcript)
         assert any("45 steps" in msg.get("content", "") for msg in chat.transcript)
 
-def test_dynamic_scopegate_and_config_loader(tmp_path):
-    """Verify ScopeGate configuration loading, pipeline helpers, and orchestrator controls."""
+def test_dynamic_scope_config_and_pipeline_modes(tmp_path):
+    """Verify ScopeConfig loading, pipeline helpers, and orchestrator controls."""
     from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
-    from scopeforge_engine.config.loader import ScopeGateConfig
+    from scopeforge_engine.config.loader import ScopeConfig
     from scopeforge_engine.middleware.pipeline import create_default_pipeline
-    from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
 
-    # 1. Test ScopeGateConfig defaults (fail-closed: empty scope by default)
-    cfg = ScopeGateConfig()
+    # 1. Test ScopeConfig defaults (fail-closed: empty scope by default)
+    cfg = ScopeConfig()
     assert cfg.mode == "plan"
     assert cfg.scopes == []
 
-    # 2. Test ScopeGateConfig from custom file
-    custom_cfg_file = tmp_path / "scopegate.json"
+    # 2. Test ScopeConfig from custom file
+    custom_cfg_file = tmp_path / "scope.json"
     custom_cfg_file.write_text('{"mode": "live", "authorized_scopes": ["test.local", "sec.test"]}')
-    loaded = ScopeGateConfig.load(custom_cfg_file)
+    loaded = ScopeConfig.load(custom_cfg_file)
     assert loaded.mode == "live"
     assert "test.local" in loaded.scopes
 
     # 3. Test Pipeline and Orchestrator mode helpers
-    # ScopeGate is removed from the default pipeline (owner decision):
-    # mode is tracked by ApprovalGate and get_scope_gate() returns None.
+    # ScopeGate is removed entirely (owner decision): there is no
+    # get_scope_gate(); mode is tracked by ApprovalGate and authorized
+    # scopes live on the pipeline.
     pipeline = create_default_pipeline(mode="plan")
-    gate = pipeline.get_scope_gate()
-    assert gate is None
+    assert not hasattr(pipeline, "get_scope_gate")
+    assert pipeline.authorized_scopes == []
 
     approval = pipeline.get_middleware("ApprovalGateMiddleware")
     assert approval is not None
@@ -860,57 +869,57 @@ def test_dynamic_scopegate_and_config_loader(tmp_path):
     assert orchestrator.get_current_mode() == "live"
 
     msg = orchestrator.add_authorized_scope("staging.internal.net")
-    assert "not found" in msg
+    assert "staging.internal.net" in pipeline.authorized_scopes
 
     # Fail-closed default allowlist: empty until explicitly configured
-    default_gate = ScopeGateMiddleware()
-    assert default_gate.authorized_scopes == set()
+    assert create_default_pipeline(mode="plan").authorized_scopes == []
 
 
-def test_dynamic_scope_adaptation_and_large_file_strategies(tmp_path):
+def test_explicit_scope_enforcement_and_large_file_strategies(tmp_path):
     """Verify explicit-only scope enforcement, fail-closed prompt boundary, and large file chunking strategies."""
     import json
-    from scopeforge_engine.middleware.scope_gate import ScopeGateMiddleware
+    from datetime import datetime, timezone
+
+    from scopeforge_engine.policy import Action, AssetRule, Policy, decide, is_forbidden_host
     from scopeforge_engine.sec_tools.code_tools import append_file, bash_cli, store_large_file, view_file, write_file
 
     # 1. Explicit wildcard subdomain works when explicitly configured; prompt text never mutates scope
-    gate = ScopeGateMiddleware(
-        authorized_scopes=["pentest-ground.com", "*.pentest-ground.com"],
+    policy = Policy(
         mode="live",
-        resolver=lambda _h: ["93.184.216.34"],
+        include=[AssetRule(host="pentest-ground.com"), AssetRule(host="*.pentest-ground.com")],
+        policy_source="test",
+        retrieved_at=datetime.now(timezone.utc).isoformat(),
     )
-    proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "sub.pentest-ground.com"}, {})
-    assert proceed
+
+    def _d(url, ips):
+        return decide(
+            Action(kind="http.request", method="GET", url=url, impact="R3"),
+            policy, resolver=lambda _h: list(ips))
+
+    d = _d("http://sub.pentest-ground.com/", ["93.184.216.34"])
+    assert d.allowed or d.approval_required
 
     # Reserved/non-routable IP (RFC 5737 TEST-NET-2 198.51.100.10) is rejected unless allow_private
-    rfc_gate = ScopeGateMiddleware(
-        authorized_scopes=["pentest-ground.com"],
-        mode="live",
-        resolver=lambda _h: ["198.51.100.10"],
-    )
-    rfc_ok, rfc_reason, _ = rfc_gate.before_tool("recon_port_scan", {"target": "pentest-ground.com"}, {})
-    assert not rfc_ok
-    assert "private/link-local" in rfc_reason.lower()
+    d = _d("http://pentest-ground.com/", ["198.51.100.10"])
+    assert not d.allowed and not d.approval_required
+    assert "private/link-local" in d.explain().lower()
 
     # Forbidden pattern still strictly blocked
-    proceed, reason, _ = gate.before_tool("recon_port_scan", {"target": "portal.bank.gov"}, {})
-    assert not proceed
-    assert "forbidden" in reason.lower()
+    forb, why = is_forbidden_host("portal.bank.gov")
+    assert forb
+    assert "forbidden" in why.lower()
+    d = _d("http://portal.bank.gov/", ["93.184.216.34"])
+    assert not d.allowed and not d.approval_required
 
-    # Prompt text URLs must NOT be auto-authorized; only explicit_scope is added
-    adapted = gate.adapt_to_mission(
-        "Scan https://unlisted-victim.io:8080 and api.corp.dev",
-        explicit_scope=["staging.pentest-ground.com"],
-    )
-    assert "staging.pentest-ground.com" in adapted
-    assert "unlisted-victim.io" not in gate.authorized_scopes
-    assert "api.corp.dev" not in gate.authorized_scopes
+    # Prompt text URLs must NOT be auto-authorized; only explicit inclusions decide
+    d = _d("http://unlisted-victim.io/", ["93.184.216.34"])
+    assert not d.allowed and not d.approval_required
+    d = _d("http://api.corp.dev/", ["93.184.216.34"])
+    assert not d.allowed and not d.approval_required
 
-    # Command-line target extraction from bash commands
-    proceed, reason, _ = gate.before_tool("bash_security_exec", {"command": "curl -I https://pentest-ground.com/api/v1"}, {})
-    assert proceed
-    blocked_out, _, _ = gate.before_tool("bash_cli", {"command": "curl -I https://unlisted-victim.io"}, {})
-    assert not blocked_out
+    # In-scope URL passes; out-of-scope URL stays denied
+    d = _d("http://pentest-ground.com/api/v1", ["93.184.216.34"])
+    assert d.allowed or d.approval_required
 
     # 2. Large File Handling Strategies: write_file, append_file, store_large_file
     test_file = tmp_path / "large_assessment_report.md"

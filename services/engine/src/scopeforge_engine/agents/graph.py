@@ -1048,14 +1048,13 @@ class MultiAgentSecOpsOrchestrator:
         return "localhost" in base or "127.0.0.1" in base
 
     def _engagement_state_summary(self, state: AgentState) -> str:
-        gate = self.pipeline.get_scope_gate()
-        mode = gate.mode if gate else state.get("mode", "plan")
-        scopes = sorted(gate.authorized_scopes) if gate else list(state.get("scope", []))
+        mode = self.get_current_mode()
+        if mode == "unknown":
+            mode = state.get("mode", "plan")
+        scopes = sorted(getattr(self.pipeline, "authorized_scopes", []) or []) or list(state.get("scope", []))
         findings = state.get("findings", [])
         custom_names = [c.name for c in self.custom_loader.list_agents() if c.enabled]
-        budgets_info = (
-            f"requests_used={gate.budgets.requests_used}" if gate and hasattr(gate, "budgets") else "n/a"
-        )
+        budgets_info = "n/a (target budgets enforced by policy kernel)"
         scanners = [
             name for name in ("semgrep", "bandit", "gitleaks", "trivy", "nmap", "nuclei", "rg")
             if shutil.which(name)
@@ -1083,7 +1082,7 @@ class MultiAgentSecOpsOrchestrator:
         return (
             "[Active Engagement State]\n"
             f"- Run ID: {rid or '(ephemeral)'} (Cases: {cases_count}, Evidence Artifacts: {evidence_count})\n"
-            f"- ScopeGate Mode: {mode.upper()} (non-live modes enforce zero target egress)\n"
+            f"- Execution Mode: {mode.upper()} (non-live modes enforce zero target egress)\n"
             f"- Authorized Scopes: {', '.join(scopes) if scopes else '(empty — unknown is denied)'}\n"
             f"- Session Budgets: {budgets_info}\n"
             f"{checkpoint_line}"
@@ -1095,24 +1094,32 @@ class MultiAgentSecOpsOrchestrator:
         )
 
     def set_mode(self, mode: str):
-        """Change the ScopeGate execution mode ('plan', 'artifacts', 'live')."""
+        """Change the execution mode ('plan', 'artifacts', 'live')."""
         self.pipeline.set_mode(mode)
-        return f"ScopeGate mode changed to: {mode.upper()}"
+        return f"Execution mode changed to: {mode.upper()}"
 
     def add_authorized_scope(self, target: str):
-        """Add an authorized target to the ScopeGate allowlist."""
-        gate = self.pipeline.get_scope_gate()
-        if gate:
-            gate.add_scope(target)
-            return f"Added '{target}' to authorized scopes"
-        return "ScopeGate middleware not found"
+        """Add an authorized target to the pipeline allowlist (forbidden patterns rejected)."""
+        from ..policy import clean_host, is_forbidden_host
+
+        host = clean_host(target or "")
+        if not host:
+            raise ValueError("empty target")
+        forbidden, why = is_forbidden_host(host)
+        if forbidden:
+            raise ValueError(why)
+        entry = (target or "").strip() if "://" in (target or "") else host
+        scopes = self.pipeline.authorized_scopes
+        if entry not in scopes:
+            scopes.append(entry)
+        return f"Added '{target}' to authorized scopes"
 
     def get_current_mode(self) -> str:
-        """Get the current execution mode (ScopeGate if present, else ApprovalGate)."""
-        gate = self.pipeline.get_scope_gate()
-        if gate:
-            return gate.mode
+        """Get the current execution mode from the ApprovalGate."""
         approval = self.pipeline.get_middleware("ApprovalGateMiddleware")
+        if approval is not None:
+            return str(getattr(approval, "mode", "unknown"))
+        return "unknown"
         if approval is not None:
             return str(getattr(approval, "mode", "unknown"))
         return "unknown"
@@ -1499,7 +1506,7 @@ class MultiAgentSecOpsOrchestrator:
                 "messages": _fork_msgs + [HumanMessage(content=task)],
                 "active_agent": agent_clean,
                 "mode": self.get_current_mode(),
-                "scope": sorted(self.pipeline.get_scope_gate().authorized_scopes) if self.pipeline.get_scope_gate() else [],
+                "scope": sorted(getattr(self.pipeline, "authorized_scopes", []) or []),
                 "findings": _fork_findings,
                 "run_id": ctx.run_id if ctx else self.session.run_id,
             }
@@ -1533,14 +1540,14 @@ class MultiAgentSecOpsOrchestrator:
         """Deterministic offline subagent fallback when running mock models."""
         output = ""
         if agent_clean == "recon":
-            gate = self.pipeline.get_scope_gate()
             m = re.search(r"\b(?:https?://)?([a-zA-Z0-9][-a-zA-Z0-9.]*\.[a-zA-Z]{2,}|localhost|127\.0\.0\.1)(?::\d+)?\b", task)
-            fallback_scope = sorted(gate.authorized_scopes)[0] if (gate and gate.authorized_scopes) else ""
+            _scopes = sorted(getattr(self.pipeline, "authorized_scopes", []) or [])
+            fallback_scope = _scopes[0] if _scopes else ""
             target = m.group(1) if m else fallback_scope
             m_ports = re.search(r"\bports?\s*[:=]?\s*([0-9][0-9,\s-]*)", task, re.IGNORECASE)
             ports = m_ports.group(1).replace(" ", "").rstrip(",-") if m_ports else "80,443,8080"
             if not target:
-                output = "[ReconAgent Results]\nNo authorized target specified or configured in ScopeGate."
+                output = "[ReconAgent Results]\nNo authorized target specified or configured in scope."
             else:
                 scan_out = self._invoke_tool_safely(recon_port_scan, {"target": target, "ports": ports}, "ReconAgent")
                 probe_out = self._invoke_tool_safely(web_surface_probe, {"url": f"https://{target}"}, "ReconAgent")
@@ -1922,11 +1929,10 @@ class MultiAgentSecOpsOrchestrator:
                                  "current": self.get_current_mode(), "message": msg})
 
         def _get_scope_status_func(**kwargs) -> str:
-            gate = self.pipeline.get_scope_gate()
             return json.dumps({
                 "mode": self.get_current_mode(),
-                "authorized_scopes": sorted(list(gate.authorized_scopes)) if gate else [],
-                "auto_adapt": getattr(gate, "auto_adapt", True) if gate else False,
+                "authorized_scopes": sorted(getattr(self.pipeline, "authorized_scopes", []) or []),
+                "auto_adapt": False,
             }, indent=2)
 
         return [
@@ -2032,12 +2038,12 @@ class MultiAgentSecOpsOrchestrator:
             StructuredTool.from_function(
                 func=_get_scope_status_func,
                 name="get_scope_status",
-                description="Retrieve current read-only ScopeGate authorization status, active mode, and allowlist entries.",
+                description="Retrieve current read-only authorization status, active mode, and allowlist entries.",
             ),
             StructuredTool.from_function(
                 func=_set_execution_mode_func,
                 name="set_execution_mode",
-                description="Switch the ScopeGate execution mode yourself (plan|artifacts|audit|redteam|blueteam|live). Use EnterPlanMode-style discipline: escalate to live only when the task genuinely requires active verification against in-scope targets.",
+                description="Switch the execution mode yourself (plan|artifacts|audit|redteam|blueteam|live). Use EnterPlanMode-style discipline: escalate to live only when the task genuinely requires active verification against in-scope targets.",
             ),
         ] + self._get_run_workflow_tools()
 
@@ -3077,7 +3083,7 @@ class MultiAgentSecOpsOrchestrator:
                 "You help with ANY task: coding, debugging, file editing, web search, git operations, system administration, "
                 "data analysis, writing, Q&A, research, and more. "
                 "You also have integrated cybersecurity analysis tools (port scanning, surface probing, AST SAST, dependency/CVE auditing, "
-                "HAR/Burp/OpenAPI parsing, and falsifiable baseline-vs-variant verification) bound strictly by ScopeGate.\n\n"
+                "HAR/Burp/OpenAPI parsing, and falsifiable baseline-vs-variant verification) bound strictly by the policy kernel.\n\n"
                 f"{_env_ctx}\n\n{_eng_state}\n\n"
                 "CORE AUTONOMOUS BEHAVIOR RULES:\n"
                 "1. DIRECT LOCAL EXECUTION: You can run bash commands, edit files, view files, clone repos, "
@@ -3166,11 +3172,11 @@ class MultiAgentSecOpsOrchestrator:
                 recon_tools = self._apply_skill_tool_restrictions(recon_tools, str(last_message))
                 recon_prompt = (
                     "You are ReconAgent — ScopeForge's perimeter reconnaissance and asset mapping specialist.\n\n"
-                    f"Target asset: {target or '(unspecified — check ScopeGate)'}\n"
+                    f"Target asset: {target or '(unspecified — check authorized scope)'}\n"
                     f"Queried ports: {ports}\n\n"
                     f"{self._engagement_state_summary(state)}\n\n"
                     "Use recon_port_scan, web_surface_probe, parse_security_artifact, and workspace inspection tools. "
-                    "Never invent scan outputs or bypass ScopeGate rejections.\n"
+                    "Never invent scan outputs or bypass policy rejections.\n"
                     f"Always state `{target or 'scope status'}` and queried ports `{ports}` accurately.\n"
                     f"Prefix your final response with '### [ReconAgent] Perimeter Assessment for `{target or 'unscoped'}` (Ports: {ports})'."
                 )
@@ -3196,7 +3202,7 @@ class MultiAgentSecOpsOrchestrator:
                 return {
                     "active_agent": "recon",
                     "next_step": "end",
-                    "messages": [AIMessage(content="### [ReconAgent] Perimeter Assessment\n\nBlocked: No authorized target specified or configured in ScopeGate (`/scope add <target>`).")],
+                    "messages": [AIMessage(content="### [ReconAgent] Perimeter Assessment\n\nBlocked: No authorized target specified or configured in scope (`/scope add <target>`).")],
                     "a2a_log": state.get("a2a_log", []),
                 }
 
@@ -3357,7 +3363,7 @@ class MultiAgentSecOpsOrchestrator:
                     f"{self._engagement_state_summary(state)}\n\n"
                     "RULES:\n"
                     "1. Formulate a testable hypothesis, intended rule, clean baseline_request, and single-variable variant_request.\n"
-                    "2. Execute via `falsifiable_poc_runner` (gated by ScopeGate + Egress) and evaluate with `verify_finding_proof`.\n"
+                    "2. Execute via `falsifiable_poc_runner` (gated by policy kernel + Egress) and evaluate with `verify_finding_proof`.\n"
                     "3. Never claim CONFIRMED without an observed differential and passing ProofGate evidence.\n"
                     "Prefix your final response with '### [ExploitAgent] Falsifiable Verification & PoC Runner'."
                 )
@@ -3401,9 +3407,10 @@ class MultiAgentSecOpsOrchestrator:
 
         async def report_node(state: AgentState) -> Dict[str, Any]:
             findings = state.get("findings", [])
-            gate = self.pipeline.get_scope_gate()
-            mode = gate.mode if gate else state.get("mode", "plan")
-            scopes = sorted(gate.authorized_scopes) if gate else state.get("scope", [])
+            mode = self.get_current_mode()
+            if mode == "unknown":
+                mode = state.get("mode", "plan")
+            scopes = sorted(getattr(self.pipeline, "authorized_scopes", []) or []) or state.get("scope", [])
             rid = state.get("run_id") or self.session.run_id
 
             cases: List[Dict[str, Any]] = []
@@ -3821,7 +3828,6 @@ class MultiAgentSecOpsOrchestrator:
             }, getattr(self, "hook_entries", {}) or {})
             if _ss.outputs:
                 self._hook_session_context = "\n".join(_ss.outputs)[:3000]
-        gate = self.pipeline.get_scope_gate()
         active_run_id: Optional[str] = run_id or self.session.run_id
 
         if persist_run:
@@ -3829,23 +3835,16 @@ class MultiAgentSecOpsOrchestrator:
                 try:
                     self.run_store.get_run(active_run_id)
                     self.session.run_id = active_run_id
-                    if gate and not scope and not gate.authorized_scopes:
+                    if not scope and not self.pipeline.authorized_scopes:
                         self.session.hydrate_pipeline_from_run(active_run_id, self.pipeline, cli_mode=mode)
                 except RunValidationError:
                     active_run_id = None
 
-        if gate:
-            gate.set_mode(mode)
-            gate.adapt_to_mission(user_message, scope)
-            active_scope = sorted(list(gate.authorized_scopes))
-            budgets = gate.budgets
-            approvals = gate.approvals
-        else:
-            self.set_mode(mode)
-            active_scope = list(scope) if scope else []
-            from ..policy import ApprovalLedger, BudgetTracker
-            budgets = BudgetTracker()
-            approvals = ApprovalLedger()
+        self.set_mode(mode)
+        active_scope = list(scope) if scope else list(getattr(self.pipeline, "authorized_scopes", []) or [])
+        from ..policy import ApprovalLedger, BudgetTracker
+        budgets = BudgetTracker()
+        approvals = ApprovalLedger()
 
         if persist_run:
             if not active_run_id:
@@ -3855,14 +3854,9 @@ class MultiAgentSecOpsOrchestrator:
                     mission=user_message,
                 )
             eng = self.session.sync_policy_to_run(active_run_id, self.pipeline, session_mode=mode)
-            if gate is not None:
-                policy = gate.build_policy() if gate._explicit_policy is not None else policy_from_engagement(eng)
-                if gate.authorized_scopes and not policy.include:
-                    policy = gate.build_policy()
-            else:
-                policy = policy_from_engagement(eng)
+            policy = policy_from_engagement(eng)
         else:
-            policy = gate.build_policy() if gate else None
+            policy = policy_from_engagement(self.session.store.get_engagement(active_run_id)) if active_run_id else None
 
         sec_ctx = SecurityRuntimeContext(
             mode=mode,

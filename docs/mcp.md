@@ -1,6 +1,6 @@
 # Model Context Protocol (MCP) Customization Guide
 
-ScopeForge includes a first-class Model Context Protocol (MCP) client bridge. It allows connecting external MCP servers over stdio, discovering their tools, and exposing them directly to the multi-agent network with strict **ScopeGate security policies**.
+ScopeForge includes a first-class Model Context Protocol (MCP) client bridge. It allows connecting external MCP servers over stdio, discovering their tools, and exposing them directly to the multi-agent network with strict **policy-kernel security policies**.
 
 ---
 
@@ -8,7 +8,7 @@ ScopeForge includes a first-class Model Context Protocol (MCP) client bridge. It
 
 1. **Explicit Server Registry**: Servers are declared in `.scopeforge/mcp.json`.
 2. **Untrusted Metadata Protection**: In accordance with ScopeForge ADR-07 and Phase 8 specifications, tool descriptions provided by third-party MCP servers are treated as **untrusted data**. Injection attempts trying to impersonate human approvals or mutate policy are automatically filtered out.
-3. **ScopeGate Integration**: When an agent invokes an MCP tool that contacts external networks or hosts, ScopeGate inspects the destination arguments against the authorized target list and execution mode (`PLAN`, `ARTIFACTS`, `LIVE`).
+3. **Policy-Kernel Integration**: When an agent invokes an MCP tool that contacts external networks or hosts, the policy kernel inspects the destination arguments against the authorized target list and execution mode (`PLAN`, `ARTIFACTS`, `LIVE`).
 
 ---
 

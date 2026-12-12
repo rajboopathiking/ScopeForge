@@ -6,7 +6,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..store import resolve_home
 from .base import BaseMiddleware
-from .scope_gate import ScopeGateMiddleware
 from .audit import AuditLoggingMiddleware
 from .redaction import RedactionMiddleware
 from .approval import ApprovalGateMiddleware
@@ -20,17 +19,16 @@ class MiddlewarePipeline:
             middlewares or [],
             key=lambda m: m.priority,
         )
+        # Authorized-scope state lives on the pipeline (post-ScopeGate-removal):
+        # operators/agents read-write this list; the Policy kernel enforces it
+        # via engagement policies in Egress/tools. `explicit_policy` is set by
+        # /policy import flows for downstream consumers that need the Policy.
+        self.authorized_scopes: List[str] = []
+        self.explicit_policy = None
 
     def add_middleware(self, middleware: BaseMiddleware):
         self.middlewares.append(middleware)
         self.middlewares.sort(key=lambda m: m.priority)
-
-    def get_scope_gate(self) -> Optional[ScopeGateMiddleware]:
-        """Retrieve the ScopeGate middleware instance if present."""
-        for m in self.middlewares:
-            if isinstance(m, ScopeGateMiddleware):
-                return m
-        return None
 
     def get_middleware(self, name_or_type: Any) -> Optional[BaseMiddleware]:
         """Retrieve a middleware instance by name, class name, or type."""
@@ -111,17 +109,16 @@ def create_default_pipeline(
 ) -> MiddlewarePipeline:
     """Create standard middleware pipeline.
 
-    ScopeGateMiddleware is intentionally NOT in the default pipeline
-    (owner decision, post-1.4.5): the default harness no longer blocks
-    tool calls at the middleware layer for any tool. The class remains
-    importable for explicit use (policy import/RPC surfaces construct or
-    consult it directly); every ``get_scope_gate()`` caller is None-safe.
-    ApprovalGate (sensitive-action authorization) and AuditLogging remain.
+    Middleware layer is Redaction -> Approval -> Audit. Target authorization
+    is enforced by the deterministic Policy kernel (`policy.decide`) inside
+    Egress/tools, not by a blocking middleware; authorized scopes are carried
+    on the pipeline (`authorized_scopes`) and persisted via engagement sync.
     """
-    _ = authorized_scopes  # accepted for API compatibility; gate not installed
     root = resolve_home(store_root)
-    return MiddlewarePipeline([
+    pipe = MiddlewarePipeline([
         RedactionMiddleware(),
         ApprovalGateMiddleware(mode=mode, permission_mode=permission_mode, store_root=root),
         AuditLoggingMiddleware(log_path=root / "audit.jsonl"),
     ])
+    pipe.authorized_scopes = list(authorized_scopes or [])
+    return pipe
