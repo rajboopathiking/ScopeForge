@@ -60,6 +60,10 @@ projections/event streams on top of it (no competing database).
    *is* the approval; a second ApprovalGate prompt would double-stop), but
    rate-limited per run against prompt spam. Supervisor rule: when a target is
    unscoped, call this tool — never probe first, never investigate internals.
+   ✅ **Implemented** (`_request_scope_authorization` + bound CLI/TUI echo;
+   approval cryptographically bound to request_id+target+run+nonce, single-use,
+   120s TTL; `tests/test_scope_auth.py` covers approve/reject/replay/unbound/
+   no-channel/forbidden-fast-path/persistence/rate-limit).
 2. **Iteration slices**: `MAX_ITERATIONS_PER_SLICE=25`, per-turn ceiling
    (default 200, env `SCOPEFORGE_MAX_ITERATIONS`), continuation instead of
    forced synthesis while actionable; repeated-identical-tool-call detection
