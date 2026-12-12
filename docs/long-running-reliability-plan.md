@@ -90,9 +90,11 @@ interrupt/resume integration test passes (no repeated side effects).
    `CHECKPOINT_CREATED`, `TASK_PAUSED/RESUMED/COMPLETED`) projected to
    current state; supervisor validates transitions (model cannot mark
    complete without evidence refs); ledger injected compactly each turn.
+   ✅ **Implemented** (`task_ledger.py` on RunStore events; `todo_write`/`todo_read`; evidence-gated completion).
 6. **Fork synchronization**: refresh `_fork_snapshot` after each successful
    tool execution (loop-internal updates, versioned copies — no shared
    mutable state between concurrent agents); include ledger + findings.
+   ✅ **Implemented** (snapshot refreshed after each tool execution; ledger rendered into forked subagent prompts).
 7. **Prompt overhead**: measure per-iteration tokens first (baseline in
    Phase 0 test), then cache static system/catalog components, send
    RAG/skills only when their hash changes.
@@ -100,6 +102,7 @@ interrupt/resume integration test passes (no repeated side effects).
 Acceptance: forked subagent spawned mid-task sees latest committed findings;
 ledger survives restart; measured prompt-token reduction vs baseline.
 
+   ✅ **Implemented** (catalog cache, project-rules mtime cache, skills prompt cache; `prompt_overhead_report` baseline helper).
 ### v1.3.0 — Durable background execution
 8. **Detach mode**: `bash_background_run(detach=True)` survives CLI exit
    (sidecar gains pid + start-time identity + run_id + log offset);

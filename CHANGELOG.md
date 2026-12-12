@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.2.1] — 2026-12-12
+
+### Context & Performance (Reliability Plan v1.2.1)
+- **Persistent task ledger (`task_ledger.py`)**: append-only `task.*` events on the RunStore event log with replayed projections — tasks/steps/findings survive restart and compaction. Deterministic validation: step completion requires an evidence reference, completed steps are terminal, blocked steps must restart before completing, task completion refused with in-progress steps. Exposed as `todo_write` (create/add_step/start/complete/block/record_finding/pause/resume/complete_task) and `todo_read`; engagement summary injects the active ledger compactly every turn.
+- **Fork synchronization (`agents/graph.py`)**: fork snapshot refreshes after every tool execution (mid-loop forks inherit latest messages + ledger rendering, not loop-entry state); forked subagents receive the inherited ledger in their system prompt.
+- **Prompt overhead reduction**: tool-catalog cache (by tool-name tuple), project-instructions cache (path+mtime+size fingerprint), skills prompt cache (query+active+roster key, cleared on reload); `context_manager.prompt_overhead_report` baseline helper (system vs total tokens).
+- **Tests**: 7 new tests (`test_task_ledger.py`) — lifecycle + evidence gate, restart replay, tool wiring + summary injection, fork ledger inheritance, mid-loop snapshot refresh, all three caches, overhead report.
+
 ## [1.2.0] — 2026-12-12
 
 ### Execution Reliability (Long-Running Reliability Plan Phases 1–4)
