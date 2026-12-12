@@ -4,10 +4,13 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
+import hashlib
 import html
 import json
+import os
 import re
 import shutil
+import time
 import uuid
 from typing import Any, Callable, Dict, List, Literal, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -35,10 +38,17 @@ def _extract_chunk_text(chunk_content: Any) -> str:
     return str(chunk_content)
 
 
+_CATALOG_CACHE: Dict[tuple, str] = {}
+
+
 def _format_tools_prompt_catalog(tools: List[Any]) -> str:
     """Format available tools with parameter schemas and clear tool-calling guidelines."""
     if not tools:
         return ""
+    _cache_key = tuple(getattr(t, "name", str(t)) for t in tools)
+    _hit = _CATALOG_CACHE.get(_cache_key)
+    if _hit is not None:
+        return _hit
     lines = [
         "## AVAILABLE TOOLS AND CALLING CONVENTIONS",
         "You have access to the following local tools in this workspace. "
@@ -93,7 +103,11 @@ def _format_tools_prompt_catalog(tools: List[Any]) -> str:
         "- MULTI-STEP LONG RUNNING TASKS: When accomplishing a multi-step objective, execute each step sequentially using your tools. After receiving each tool result, proceed immediately to the next tool until the entire goal is completed.",
         "- NEVER claim you executed an action or describe results in prose without actually invoking the tool.",
     ])
-    return "\n".join(lines)
+    _catalog = "\n".join(lines)
+    if len(_CATALOG_CACHE) > 16:
+        _CATALOG_CACHE.clear()
+    _CATALOG_CACHE[_cache_key] = _catalog
+    return _catalog
 
 
 def _normalize_tool_call(name: str, args: Dict[str, Any], tool_map: Optional[Dict[str, Any]] = None) -> tuple[str, Dict[str, Any]]:
@@ -891,6 +905,8 @@ from ..a2a.protocol import A2AIntent, A2AMessage
 from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
+from ..context_manager import fit_window, needs_compaction, resolve_context_budget
+from ..execution_budget import ExecutionBudget, budget_allows_resume
 from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
@@ -1101,6 +1117,16 @@ class MultiAgentSecOpsOrchestrator:
 
         sections: List[str] = []
         seen: set[Path] = set()
+        try:
+            _fp = tuple(
+                (str(p), p.stat().st_mtime_ns, p.stat().st_size)
+                for p in candidates if p.exists() and p.is_file()
+            )
+        except OSError:
+            _fp = ()
+        _cache = getattr(self, "_proj_rules_cache", None)
+        if _cache is not None and _fp and _cache[0] == _fp:
+            return _cache[1]
         total_chars = 0
         MAX_TOTAL = 10000
         for p in candidates:
@@ -1124,7 +1150,12 @@ class MultiAgentSecOpsOrchestrator:
                         break
             except OSError:
                 continue
-        return "\n".join(sections)
+        _joined = "\n".join(sections)
+        try:
+            self._proj_rules_cache = (_fp, _joined)
+        except Exception:
+            pass
+        return _joined
 
     def _build_auto_classifier(self):
         """LLM classifier for permission_mode='auto' (env-gated, fail-closed).
@@ -1244,10 +1275,10 @@ class MultiAgentSecOpsOrchestrator:
         filtered = [t for t in tools if getattr(t, "name", str(t)) in keep]
         return filtered if filtered else tools
 
-    def _safe_mcp_tools(self) -> List[Any]:
-        """Discovered MCP tools for any node; empty on any discovery failure."""
+    def _safe_mcp_tools(self, query: str = "") -> List[Any]:
+        """Discovered MCP tools (capped, relevance-ranked); empty on failure."""
         try:
-            return list(self.mcp.get_langchain_tools())
+            return list(self.mcp.get_langchain_tools(query=query or ""))
         except Exception:
             return []
 
@@ -1803,11 +1834,32 @@ class MultiAgentSecOpsOrchestrator:
                 return json.dumps({"status": "ERROR", "error": str(e)})
 
         def _list_mcp_servers_func(**kwargs) -> str:
+            # Summary-only: full tool dumps (hundreds of tools × descriptions)
+            # poison context at ~50k tokens/request. Counts + capped samples.
             servers = self.mcp.list_servers()
-            tools = self.mcp.get_langchain_tools()
+            try:
+                health = self.mcp.health()
+            except Exception:
+                health = []
+            try:
+                sampled = self.mcp.get_langchain_tools(limit=40)
+            except Exception:
+                sampled = []
+            per_server: Dict[str, Dict[str, Any]] = {}
+            for t in sampled:
+                tname = getattr(t, "name", str(t))
+                slug = tname[len("mcp_"):].split("_", 1)[0] if tname.startswith("mcp_") else "?"
+                slot = per_server.setdefault(slug, {"count": 0, "sample": []})
+                slot["count"] += 1
+                if len(slot["sample"]) < 20:
+                    slot["sample"].append(tname)
+            health_counts = {h["name"]: h.get("tools") for h in health if h.get("enabled")}
             return json.dumps({
                 "servers": servers,
-                "tools": [{"name": t.name, "description": t.description} for t in tools],
+                "tool_counts": health_counts or {k: v["count"] for k, v in per_server.items()},
+                "total_tools": sum(v for v in health_counts.values() if isinstance(v, int)) if health_counts else len(sampled),
+                "tool_samples": {k: v["sample"] for k, v in per_server.items()},
+                "note": "Full tool list omitted to protect context; call specific mcp_* tools directly or /mcp tools in TUI for the full inventory.",
             }, indent=2)
 
         def _mcp_list_resources_func(server: str) -> str:
@@ -2009,6 +2061,14 @@ class MultiAgentSecOpsOrchestrator:
         compacted = _compact_context(messages, max_messages=max_messages)
         if is_mock or len(compacted) == len(messages):
             return compacted
+        # Compaction diet: LLM summarization at most once per +8 new messages;
+        # otherwise the deterministic digest above is used (no extra model call).
+        if os.environ.get("SCOPEFORGE_LLM_COMPACTION", "1").strip().lower() in ("0", "false", "no"):
+            return compacted
+        _last_compact = int(getattr(self, "_last_compact_len", 0) or 0)
+        if len(messages) - _last_compact < 8:
+            return compacted
+        self._last_compact_len = len(messages)
 
         summary_idx = next(
             (i for i, m in enumerate(compacted) if isinstance(m, SystemMessage) and "Context Compactor" in str(m.content)),
@@ -2073,6 +2133,13 @@ class MultiAgentSecOpsOrchestrator:
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
         is_mock = self._is_mock_model(chat_model, active_cfg)
+        _ctx_budget, _ctx_reserve = resolve_context_budget(active_cfg)
+        _budget = ExecutionBudget.from_env()
+        _budget_start = time.time()
+        _budget_stop: Optional[Tuple[str, str]] = None
+        _tool_exec_count = [0]
+        _completed_hashes: set = set()
+        _completed_calls: List[Dict[str, Any]] = []
 
         tool_map = {getattr(t, "name", str(t)): t for t in tools}
         model_to_call = chat_model
@@ -2087,7 +2154,10 @@ class MultiAgentSecOpsOrchestrator:
         if catalog_text:
             full_system_prompt = f"{system_prompt}\n\n{catalog_text}"
 
-        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-24:])
+        prompt_msgs = fit_window(
+            [SystemMessage(content=full_system_prompt)] + list(state["messages"]),
+            token_budget=_ctx_budget, reserve_output_tokens=_ctx_reserve,
+        )
         local_only = self._is_local_provider(active_cfg)
         prompt_msgs = self.pipeline.run_before_llm(
             prompt_msgs,
@@ -2095,6 +2165,7 @@ class MultiAgentSecOpsOrchestrator:
         )
         cb = _stream_callback_var.get()
         total_usage = {"input_tokens": 0, "output_tokens": 0}
+        _text_repeat_counts: Dict[str, int] = {}
 
         try:
             current_msgs = list(prompt_msgs)
@@ -2104,13 +2175,32 @@ class MultiAgentSecOpsOrchestrator:
             native_tools_supported = True
 
             while iteration < max_iterations:
-                current_msgs = await self._compact_messages_with_llm(
-                    chat_model,
-                    current_msgs,
-                    max_messages=24,
-                    is_mock=is_mock,
-                    run_id=state.get("run_id"),
+                # Execution budget: stop scheduling at ceilings (checkpoint below).
+                _exhausted = _budget.check(
+                    tokens_used=int(total_usage.get("input_tokens", 0)) + int(total_usage.get("output_tokens", 0)),
+                    duration_s=time.time() - _budget_start,
+                    tool_calls=int(_tool_exec_count[0]),
+                    cost_usd=_budget.estimate_cost(
+                        int(total_usage.get("input_tokens", 0)), int(total_usage.get("output_tokens", 0))),
                 )
+                if _exhausted is not None:
+                    _budget_stop = _exhausted
+                    break
+                # Token-aware fit first (deterministic, cheap); count-based
+                # LLM compaction only for small-token histories over 24 msgs.
+                if needs_compaction(current_msgs, token_budget=_ctx_budget,
+                                     reserve_output_tokens=_ctx_reserve):
+                    current_msgs = fit_window(
+                        current_msgs, token_budget=_ctx_budget,
+                        reserve_output_tokens=_ctx_reserve)
+                elif len(current_msgs) > 24:
+                    current_msgs = await self._compact_messages_with_llm(
+                        chat_model,
+                        current_msgs,
+                        max_messages=24,
+                        is_mock=is_mock,
+                        run_id=state.get("run_id"),
+                    )
                 full_chunks = []
                 accumulated_stream = ""
 
@@ -2127,6 +2217,7 @@ class MultiAgentSecOpsOrchestrator:
                         fallback_msgs.append(m)
 
                 stream_err_occurred = False
+                _stream_prev = [""]
                 last_stream_err = None
 
                 # Attempt 1: Stream using current model_to_call if native function calling is supported
@@ -2136,14 +2227,20 @@ class MultiAgentSecOpsOrchestrator:
                             full_chunks.append(chunk)
                             txt = _extract_chunk_text(getattr(chunk, "content", ""))
                             if txt:
-                                accumulated_stream += txt
+                                _delta = txt[len(_stream_prev[0]):] if (_stream_prev[0] and txt.startswith(_stream_prev[0]) and len(txt) > len(_stream_prev[0])) else txt
+                                _stream_prev[0] = txt
+                                accumulated_stream += _delta
+                                try:
+                                    chunk.content = _delta
+                                except Exception:
+                                    pass
                                 if cb:
                                     if not any(tag in accumulated_stream.lower() for tag in (
                                         "<tool_call>", "<dots_function_call>", "<function_call>",
                                         "<function=", "<function ", "<parameter=", "<parameter ",
                                         "<invoke", "<|tool_call_start|>"
                                     )):
-                                        cb(agent_name.lower(), txt)
+                                        cb(agent_name.lower(), _delta)
                     except Exception as stream_err:
                         stream_err_occurred = True
                         last_stream_err = stream_err
@@ -2156,6 +2253,7 @@ class MultiAgentSecOpsOrchestrator:
                     native_tools_supported = False
                     full_chunks = []
                     accumulated_stream = ""
+                    _stream_prev[0] = ""
                     model_to_call = chat_model
                     attempt_msgs = fallback_msgs
 
@@ -2164,14 +2262,20 @@ class MultiAgentSecOpsOrchestrator:
                             full_chunks.append(chunk)
                             txt = _extract_chunk_text(getattr(chunk, "content", ""))
                             if txt:
-                                accumulated_stream += txt
+                                _delta = txt[len(_stream_prev[0]):] if (_stream_prev[0] and txt.startswith(_stream_prev[0]) and len(txt) > len(_stream_prev[0])) else txt
+                                _stream_prev[0] = txt
+                                accumulated_stream += _delta
+                                try:
+                                    chunk.content = _delta
+                                except Exception:
+                                    pass
                                 if cb:
                                     if not any(tag in accumulated_stream.lower() for tag in (
                                         "<tool_call>", "<dots_function_call>", "<function_call>",
                                         "<function=", "<function ", "<parameter=", "<parameter ",
                                         "<invoke", "<|tool_call_start|>"
                                     )):
-                                        cb(agent_name.lower(), txt)
+                                        cb(agent_name.lower(), _delta)
                     except Exception as stream_err2:
                         last_stream_err = stream_err2
 
@@ -2226,18 +2330,25 @@ class MultiAgentSecOpsOrchestrator:
                         )
                         full_chunks = []
                         accumulated_stream = ""
+                        _stream_prev[0] = ""
                         try:
                             async for chunk in alt_anthropic.astream(current_msgs):
                                 full_chunks.append(chunk)
                                 txt = _extract_chunk_text(getattr(chunk, "content", ""))
                                 if txt:
-                                    accumulated_stream += txt
+                                    _delta = txt[len(_stream_prev[0]):] if (_stream_prev[0] and txt.startswith(_stream_prev[0]) and len(txt) > len(_stream_prev[0])) else txt
+                                    _stream_prev[0] = txt
+                                    accumulated_stream += _delta
+                                    try:
+                                        chunk.content = _delta
+                                    except Exception:
+                                        pass
                                     if cb:
                                         if not any(tag in accumulated_stream.lower() for tag in (
                                             "<tool_call>", "<dots_function_call>", "<function_call>",
                                             "<invoke", "<|tool_call_start|>"
                                         )):
-                                            cb(agent_name.lower(), txt)
+                                            cb(agent_name.lower(), _delta)
                         except Exception:
                             full_chunks = []
 
@@ -2280,6 +2391,17 @@ class MultiAgentSecOpsOrchestrator:
                 tool_calls = _extract_tool_calls(iter_resp, tool_map)
                 if not tool_calls:
                     content_str = str(extracted_content or "").strip()
+                    # Text-repetition breaker: identical narration ≥3 turns
+                    # without tool calls means degenerate looping — stop.
+                    _norm_text = " ".join(content_str.lower().split())[:500]
+                    if _norm_text:
+                        _text_repeat_counts[_norm_text] = _text_repeat_counts.get(_norm_text, 0) + 1
+                        if _text_repeat_counts[_norm_text] >= 3:
+                            response = AIMessage(content=(
+                                "🛑 **Stopped: model is repeating the same response without tool calls.** "
+                                "Summarizing instead of continuing the repetition loop."
+                            ))
+                            break
 
                     # ── Extract the user's original goal (used by all guards below) ────────
                     _user_goal = ""
@@ -2411,6 +2533,12 @@ class MultiAgentSecOpsOrchestrator:
                     for (tc_name, _tc_args, tc_id), t_out in zip(parsed_calls, results):
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
+                        if not str(t_out).startswith(("[Tool Blocked", "[Hook Blocked")):
+                            _tool_exec_count[0] += 1
+                            _h = hashlib.sha256(json.dumps(
+                                {"t": tc_name, "a": _tc_args}, sort_keys=True, default=str).encode()).hexdigest()
+                            _completed_hashes.add(_h)
+                            _completed_calls.append({"hash": _h, "tool": tc_name})
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
                 else:
                     for tc_name, tc_args, tc_id in parsed_calls:
@@ -2424,6 +2552,12 @@ class MultiAgentSecOpsOrchestrator:
                             )
                         else:
                             t_out = f"Tool '{tc_name}' is not registered."
+                        if tc_name in tool_map and not str(t_out).startswith(("[Tool Blocked", "[Hook Blocked")):
+                            _tool_exec_count[0] += 1
+                            _h = hashlib.sha256(json.dumps(
+                                {"t": tc_name, "a": tc_args}, sort_keys=True, default=str).encode()).hexdigest()
+                            _completed_hashes.add(_h)
+                            _completed_calls.append({"hash": _h, "tool": tc_name})
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         await asyncio.sleep(0.01)
@@ -2432,9 +2566,10 @@ class MultiAgentSecOpsOrchestrator:
                 response = iter_resp
 
             # Synthesis safeguard for multi-step workflows or iteration limits
-            if (iteration >= max_iterations and getattr(response, "tool_calls", None)) or (
+            # (skipped on budget exhaustion — no further LLM spend past the ceiling)
+            if not _budget_stop and ((iteration >= max_iterations and getattr(response, "tool_calls", None)) or (
                 not str(getattr(response, "content", "") or "").strip() and iteration > 0
-            ):
+            )):
                 synth_msgs = _compact_context(list(current_msgs), max_messages=16)
                 synth_msgs.append(
                     SystemMessage(
@@ -2796,6 +2931,13 @@ class MultiAgentSecOpsOrchestrator:
                         )
                     )
 
+        if _budget_stop is not None:
+            _bdim, _breason = _budget_stop
+            response = AIMessage(content=(
+                f"⏸ **Turn budget exhausted ({_bdim})** — {_breason}.\n\n"
+                "Execution halted at a safe boundary and checkpointed. "
+                f"Raise the budget (e.g. `{_budget.raise_hint(_bdim)}`) and resume the run to continue."
+            ))
         clean_res = _clean_tool_call_text(str(response.content).strip())
         if not clean_res.strip():
             clean_res = str(response.content).strip()
@@ -2805,6 +2947,44 @@ class MultiAgentSecOpsOrchestrator:
         else:
             response.content = clean_res
 
+        try:
+            total_usage.update({
+                "iterations": int(iteration),
+                "budget_exhausted": (_budget_stop[0] if _budget_stop else None),
+            })
+        except Exception:
+            pass
+        try:
+            if agent_name == "supervisor":
+                _ridf = state.get("run_id") or getattr(self.session, "run_id", None)
+                if _ridf:
+                    from ..checkpoints import write_checkpoint
+
+                    if _budget_stop is not None:
+                        _bdim2, _breason2 = _budget_stop
+                        write_checkpoint(self.run_store, _ridf, {
+                            "status": "budget_paused", "agent": agent_name,
+                            "iteration_count": int(iteration), "slices": 0,
+                            "turn_ceiling": int(max_iterations),
+                            "completed_call_hashes": sorted(_completed_hashes),
+                            "completed_calls": list(_completed_calls[-50:]),
+                            "budget_stop": {"dimension": _bdim2,
+                                            "limit": _budget.limit_for(_bdim2),
+                                            "reason": _breason2,
+                                            "used": {"tokens": int(total_usage.get("input_tokens", 0)) + int(total_usage.get("output_tokens", 0)),
+                                                     "tool_calls": int(_tool_exec_count[0])}},
+                            "budget": _budget.snapshot(),
+                        })
+                    else:
+                        write_checkpoint(self.run_store, _ridf, {
+                            "status": "completed", "agent": agent_name,
+                            "iteration_count": int(iteration), "slices": 0,
+                            "turn_ceiling": int(max_iterations),
+                            "completed_call_hashes": sorted(_completed_hashes),
+                            "completed_calls": list(_completed_calls[-50:]),
+                        })
+        except Exception:
+            pass
         response = self.pipeline.run_after_llm(response, {"agent": agent_name.capitalize()})
         return {
             "active_agent": agent_name.lower(),
@@ -2826,7 +3006,8 @@ class MultiAgentSecOpsOrchestrator:
             last_lower = str(last_message).lower()
 
             # Retrieve RAG, Wiki, and Project Memory context
-            rag_info = self.rag.get_context_for_prompt(str(last_message))
+            rag_info = ("" if len(str(last_message).split()) < 4
+                        else self.rag.get_context_for_prompt(str(last_message)))
             user_prefs = self.wiki.get_user_preferences()
             proj_rules = self._get_project_instructions()
 
@@ -2958,7 +3139,7 @@ class MultiAgentSecOpsOrchestrator:
                 "and act on partial knowledge — verify by execution, not by reading more framework source.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
-            all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
+            all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools(query=str(last_message)))
             all_tools = self._apply_skill_tool_restrictions(all_tools, str(last_message))
             res = await self._execute_react_agent_loop(
                 agent_name="supervisor",
@@ -3006,7 +3187,7 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     google_web_search,
-                ] + self._safe_mcp_tools() + [ask_user_question, self._a2a_tool("ReconAgent")]
+                ] + self._safe_mcp_tools(str(last_message)) + [ask_user_question, self._a2a_tool("ReconAgent")]
                 recon_tools = self._apply_skill_tool_restrictions(recon_tools, str(last_message))
                 recon_prompt = (
                     "You are ReconAgent — ScopeForge's perimeter reconnaissance and asset mapping specialist.\n\n"
@@ -3093,7 +3274,7 @@ class MultiAgentSecOpsOrchestrator:
                     glob_files,
                     grep_search,
                     bash_cli,
-                ] + self._get_run_workflow_tools() + self._safe_mcp_tools() + [ask_user_question, self._a2a_tool("AuditAgent")]
+                ] + self._get_run_workflow_tools() + self._safe_mcp_tools(str(last_message)) + [ask_user_question, self._a2a_tool("AuditAgent")]
                 audit_tools = self._apply_skill_tool_restrictions(audit_tools, str(last_message))
                 audit_prompt = (
                     "You are AuditAgent — ScopeForge's static analysis, artifact audit, and CVE correlation specialist.\n\n"
@@ -3194,7 +3375,7 @@ class MultiAgentSecOpsOrchestrator:
                     evidence_recorder,
                     view_file,
                     grep_search,
-                ] + self._get_run_workflow_tools() + self._safe_mcp_tools() + [ask_user_question, self._a2a_tool("ExploitAgent")]
+                ] + self._get_run_workflow_tools() + self._safe_mcp_tools(str(last_message)) + [ask_user_question, self._a2a_tool("ExploitAgent")]
                 exploit_tools = self._apply_skill_tool_restrictions(exploit_tools, str(last_message))
                 exploit_prompt = (
                     "You are ExploitAgent — ScopeForge's falsifiable vulnerability verifier.\n\n"
@@ -3431,7 +3612,7 @@ class MultiAgentSecOpsOrchestrator:
 
             # LIVE autonomous ReAct loop for DevAgent when connected to a real LLM
             if not is_mock:
-                dev_tools = list(ALL_CODE_TOOLS) + self._get_orchestrator_tools() + list(self.mcp.get_langchain_tools())
+                dev_tools = list(ALL_CODE_TOOLS) + self._get_orchestrator_tools() + list(self.mcp.get_langchain_tools(query=str(last_message)))
                 dev_tools = self._apply_skill_tool_restrictions(dev_tools, str(last_message))
                 dev_prompt = (
                     "You are DevAgent — ScopeForge's dedicated code workspace and developer operations agent.\n\n"
@@ -3526,7 +3707,7 @@ class MultiAgentSecOpsOrchestrator:
                     else:
                         output = "Usage: Please specify MCP server name and command (e.g. `add mcp server my-server npx ...`)"
                 elif "tools" in last_lower:
-                    tools = self.mcp.get_langchain_tools()
+                    tools = self.mcp.get_langchain_tools(query=last_message)
                     t_list = "\n".join(f"- **`{t.name}`**: {t.description}" for t in tools)
                     output = f"🔌 **Active MCP Tools ({len(tools)}):**\n\n{t_list or 'No MCP tools active.'}"
                 elif "enable" in last_lower:
@@ -3678,6 +3859,37 @@ class MultiAgentSecOpsOrchestrator:
                 except RunValidationError:
                     active_run_id = None
 
+        # Budget-exhaustion resume gate: a budget_paused run resumes only
+        # when that dimension's limit was explicitly raised (never silently reset).
+        if active_run_id:
+            try:
+                from ..checkpoints import load_checkpoint as _load_cp_gate
+
+                _cp_gate = _load_cp_gate(self.run_store, active_run_id)
+                if _cp_gate and _cp_gate.get("budget_stop"):
+                    _ok_resume, _why = budget_allows_resume(_cp_gate, ExecutionBudget.from_env())
+                    if not _ok_resume:
+                        return {
+                            "messages": [AIMessage(content=(
+                                f"⏸ Run `{active_run_id}` is budget-paused: {_why}. "
+                                "Raise the budget and retry — it is never silently reset."
+                            ))],
+                            "active_agent": "supervisor", "next_step": "end",
+                            "findings": [], "paused": True, "budget_blocked": True,
+                            "token_usage": {"input_tokens": 0, "output_tokens": 0},
+                        }
+                    try:
+                        from ..checkpoints import write_checkpoint as _wc_gate
+
+                        _cp2 = dict(_cp_gate)
+                        _cp2.pop("budget_stop", None)
+                        _cp2["status"] = "running"
+                        _wc_gate(self.run_store, active_run_id, _cp2)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
         if gate:
             gate.set_mode(mode)
             gate.adapt_to_mission(user_message, scope)
@@ -3759,6 +3971,14 @@ class MultiAgentSecOpsOrchestrator:
 
         tok = _stream_callback_var.set(_recording_on_token)
         try:
+            # Persisted approval history wiring (per-run approvals.jsonl).
+            try:
+                _agate = self.pipeline.get_middleware("ApprovalGate")
+                if _agate is not None and active_run_id:
+                    _agate.history_path = self.run_store.run_dir(active_run_id) / "approvals.jsonl"
+                    _agate.load_history()
+            except Exception:
+                pass
             with use_security_context(sec_ctx):
                 final_state = await self.graph.ainvoke(initial_state)
 

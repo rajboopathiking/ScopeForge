@@ -2,6 +2,22 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.4.4] — 2026-12-12
+
+### Token Safety (selective re-land on the 1.1.3 stable line)
+Re-lands the proven parts of the 1.2–1.4 reliability line that address session token waste, each behind regression tests; detached processes, structured subagents, liveness sidecars, and LSP diagnostics from 1.3.x/1.4.x remain reverted.
+
+- **MCP binding cap (`mcp_bridge.py`)**: `get_langchain_tools(query=..., limit=40)` — discovered MCP tools are relevance-ranked by query keywords with the bundled `hackbot` server force-included; uncapped inventory only via explicit `limit=None` (CLI/TUI listings). Measured: 289 tools previously cost ~51k tokens *per request* in bind payloads.
+- **`list_mcp_servers` summary-only**: per-server counts + capped name samples instead of full description dumps (a 300-tool server previously spilled ~260KB into context and poisoned the loop).
+- **Cumulative-stream dedupe (`agents/graph.py`)**: all three streaming attempts detect cumulative-chunk gateways, emit only deltas, and rewrite chunk content so merged final responses are also correct.
+- **Text-repetition breaker**: identical normalized narration across ≥3 iterations without tool calls stops the loop with an explicit notice (previously only identical *tool* calls were guarded).
+- **Compaction diet**: LLM summarization in `_compact_messages_with_llm` fires at most once per +8 new messages (deterministic digest otherwise; `SCOPEFORGE_LLM_COMPACTION=0` disables LLM compaction entirely).
+- **Token-aware window (`context_manager.py`, ported from 1.2.0)**: priority-ordered `fit_window` (system > objective > recent tail, pruned middle → capped digest) applied at prompt assembly and per-iteration above the 75% threshold; budgets from `SCOPEFORGE_CONTEXT_TOKENS`/`SCOPEFORGE_RESERVED_OUTPUT_TOKENS` or cfg `max_context`.
+- **Prompt caches (ported from 1.2.1)**: tool-catalog cache, project-instructions mtime cache, skills prompt cache; opt-in Anthropic `cache_control` on the system prefix via `SCOPEFORGE_PROMPT_CACHE=1`.
+- **Execution budgets (`execution_budget.py` + `checkpoints.py`, ported from 1.4.0/1.2.0)**: env ceilings for tokens/duration/tool-calls/cost enforced at loop top (no overshoot iteration; synthesis spend skipped on exhaustion); `budget_paused` checkpoint on stop; resume gate requires explicitly raising the exhausted dimension. RAG injection skipped for <4-word messages.
+- **Approval expiry + history**: `ApprovalLedger.grant(..., ttl_s)` with purge-on-read; gate decisions (human/classifier/deny-rule/fail-closed) persisted to per-run `approvals.jsonl`, viewable via `/permissions history`; RPC `approval.respond` accepts `ttl_s`.
+- **Tests**: 13 new tests (`test_token_safety.py`). Full suite: **277 Python + 38 TS green**.
+
 ## [1.4.3] — 2026-12-12
 
 ### Revert to v1.1.3 Codebase (Known-Good)
