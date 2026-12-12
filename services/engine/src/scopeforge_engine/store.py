@@ -47,6 +47,105 @@ def resolve_home(explicit: str | Path | None = None) -> Path:
     return cwd / ".scopeforge"
 
 
+# -- run liveness sidecars (1.4.1) -------------------------------------------
+# live.json per run: {pid, pgid, started_at (epoch, identity anchor),
+# heartbeat_at (epoch), surface}. Persisted `status` alone cannot distinguish
+# a live session from one whose process died days ago; liveness can.
+
+def live_path(home: str | Path, run_id: str) -> Path:
+    return Path(home) / "runs" / run_id / "live.json"
+
+
+def _proc_started_at_epoch(pid: int) -> float | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        btime = None
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                btime = int(line.split()[1])
+                break
+        if btime is not None:
+            fields = stat[stat.rfind(")") + 2:].split()
+            return btime + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        pass
+    try:
+        import subprocess
+
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=5)
+        txt = " ".join((out.stdout or "").split())
+        if txt:
+            return datetime.datetime.strptime(txt, "%a %b %d %H:%M:%S %Y").timestamp()
+    except Exception:
+        pass
+    return None
+
+
+def pid_alive(pid: int) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def write_live(home: str | Path, run_id: str, surface: str = "python") -> dict | None:
+    """Write/refresh the liveness sidecar for a run (best-effort)."""
+    try:
+        run_dir = Path(home) / "runs" / run_id
+        if not run_dir.is_dir():
+            return None
+        existing = read_live(home, run_id) or {}
+        now = time.time()
+        # Identity anchor is the PROCESS start time (stable across heartbeats),
+        # not the write time — otherwise liveness checks drift as sessions age.
+        proc_started = _proc_started_at_epoch(os.getpid())
+        data = {
+            "pid": os.getpid(),
+            "pgid": os.getpgid(0) if hasattr(os, "getpgid") else os.getpid(),
+            "started_at": existing.get("started_at") or proc_started or now,
+            "heartbeat_at": now,
+            "surface": surface,
+        }
+        atomic_write_text(live_path(home, run_id), json.dumps(data))
+        return data
+    except Exception:
+        return None
+
+
+def read_live(home: str | Path, run_id: str) -> dict | None:
+    try:
+        data = json.loads(live_path(home, run_id).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def run_liveness(home: str | Path, run_id: str, run_state: dict | None) -> str:
+    """Effective liveness: running | stale | paused | cancelled | closed | draft | unknown."""
+    status = str((run_state or {}).get("status", "") or "")
+    if status in ("paused", "cancelled", "closed"):
+        return status
+    live = read_live(home, run_id)
+    if live:
+        pid = int(live.get("pid") or 0)
+        if pid_alive(pid):
+            actual = _proc_started_at_epoch(pid)
+            started = live.get("started_at")
+            if actual is not None and started and abs(actual - float(started)) > 5:
+                return "stale"  # pid reused by an unrelated process
+            return "running"
+        return "stale"
+    return "unknown" if status == "active" else (status or "unknown")
+
+
 class StoreError(Exception):
     pass
 

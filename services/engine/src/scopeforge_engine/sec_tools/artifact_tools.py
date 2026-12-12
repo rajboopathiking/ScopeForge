@@ -346,7 +346,9 @@ def trace_code_symbols(symbol: str, directory: str = ".", max_results: int = 40)
                                 "kind": node.__class__.__name__,
                                 "symbol": node.name,
                                 "file": rel,
+                                "uri": p.resolve().as_uri(),
                                 "line": node.lineno,
+                                "col": node.col_offset + 1,
                                 "end_line": getattr(node, "end_lineno", node.lineno),
                                 "snippet": lines[node.lineno - 1].strip()[:140],
                             })
@@ -358,13 +360,19 @@ def trace_code_symbols(symbol: str, directory: str = ".", max_results: int = 40)
                         "kind": "declaration",
                         "symbol": sym,
                         "file": rel,
+                        "uri": p.resolve().as_uri(),
                         "line": idx,
+                        "col": line.find(sym) + 1,
                         "snippet": line.strip()[:140],
                     })
-                if word_re.search(line) and len(references) < cap:
+                _m = word_re.search(line)
+                if _m and len(references) < cap:
                     references.append({
+                        "kind": "reference",
                         "file": rel,
+                        "uri": p.resolve().as_uri(),
                         "line": idx,
+                        "col": _m.start() + 1,
                         "snippet": line.strip()[:140],
                     })
 
@@ -377,10 +385,121 @@ def trace_code_symbols(symbol: str, directory: str = ".", max_results: int = 40)
     }, indent=2)
 
 
+def _parse_pyright_json(data: Any) -> List[Dict[str, Any]]:
+    out = []
+    if not isinstance(data, dict):
+        return out
+    for d in data.get("generalDiagnostics", []) or []:
+        if not isinstance(d, dict):
+            continue
+        rng = (d.get("range") or {}).get("start") or {}
+        out.append({
+            "file": d.get("file", ""), "line": int(rng.get("line", 0)) + 1,
+            "col": int(rng.get("character", 0)) + 1,
+            "severity": str(d.get("severity", "error")),
+            "message": str(d.get("message", ""))[:300],
+            "rule": d.get("rule"), "source": "pyright",
+        })
+    return out
+
+
+def _parse_ruff_json(data: Any) -> List[Dict[str, Any]]:
+    out = []
+    if not isinstance(data, list):
+        return out
+    for d in data:
+        if not isinstance(d, dict):
+            continue
+        loc = d.get("location") or {}
+        out.append({
+            "file": d.get("filename", ""), "line": int(loc.get("row", 0) or 0),
+            "col": int(loc.get("column", 0) or 0),
+            "severity": "warning", "message": str(d.get("message", ""))[:300],
+            "rule": d.get("code"), "source": "ruff",
+        })
+    return out
+
+
+_TSC_LINE_RE = re.compile(r"^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s*(.*)$")
+
+
+def _parse_tsc_text(text: str) -> List[Dict[str, Any]]:
+    out = []
+    for line in (text or "").splitlines():
+        m = _TSC_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        f, ln, col, sev, rule, msg = m.groups()
+        out.append({"file": f, "line": int(ln), "col": int(col), "severity": sev,
+                    "message": msg[:300], "rule": rule, "source": "tsc"})
+    return out
+
+
+@tool
+def lsp_diagnostics(file_path: str) -> str:
+    """One-shot LSP-style diagnostics for a single file via installed pyright/ruff/tsc.
+    Diagnostics are leads only (never ProofGate-confirmed findings).
+    Args:
+        file_path: Path to one source file (.py via pyright→ruff, .ts/.js via tsc).
+    Returns JSON: {available, tool, diagnostics:[{file,line,col,severity,message,rule,source}]}
+    or available=false with per-tool errors when no analyzer binary is installed.
+    """
+    ok_p, p, p_err = _validate_workspace_path(file_path, write=False)
+    if not ok_p:
+        return json.dumps({"error": p_err, "available": False}, indent=2)
+    if not p.is_file():
+        return json.dumps({"error": f"File not found: {file_path}", "available": False}, indent=2)
+    suffix = p.suffix.lower()
+    if suffix == ".py":
+        candidates = [
+            ("pyright", ["--outputjson", str(p)]),
+            ("ruff", ["check", "--output-format", "json", "--exit-zero", str(p)]),
+        ]
+    elif suffix in (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"):
+        candidates = [("tsc", ["--noEmit", "--skipLibCheck", "--pretty", "false", str(p)])]
+    else:
+        return json.dumps({"error": f"unsupported file type '{suffix}' (want .py/.ts/.tsx/.js/.jsx)",
+                           "available": False}, indent=2)
+    try:
+        from ..tools import BUILTIN_MANIFESTS, ConstrainedToolWrapper
+    except ImportError:
+        from tools import BUILTIN_MANIFESTS, ConstrainedToolWrapper  # type: ignore[no-redef]
+
+    errors: List[str] = []
+    checked: List[str] = []
+    for tool_name, args in candidates:
+        checked.append(tool_name)
+        try:
+            res = ConstrainedToolWrapper(BUILTIN_MANIFESTS[tool_name]).execute(args, cwd=str(p.parent))
+        except FileNotFoundError:
+            errors.append(f"{tool_name}: not installed")
+            continue
+        except (PermissionError, ValueError) as exc:
+            errors.append(f"{tool_name}: {exc}")
+            continue
+        if tool_name == "pyright":
+            diags = _parse_pyright_json(res.parsed)
+        elif tool_name == "ruff":
+            diags = _parse_ruff_json(res.parsed)
+        else:
+            diags = _parse_tsc_text(res.stdout or "")
+        return json.dumps({
+            "available": True, "tool": tool_name, "file": str(p),
+            "diagnostics": diags[:100], "diagnostic_count": len(diags),
+            "note": "leads only — not ProofGate-confirmed findings",
+        }, indent=2)
+    return json.dumps({
+        "available": False, "file": str(p), "tools_checked": checked,
+        "errors": errors, "diagnostics": [],
+        "note": "install pyright/ruff (Python) or typescript (tsc) on PATH to enable diagnostics",
+    }, indent=2)
+
+
 ALL_ARTIFACT_TOOLS = [
     parse_security_artifact,
     diff_security_evidence,
     verify_finding_proof,
     map_attack_surface,
     trace_code_symbols,
+    lsp_diagnostics,
 ]

@@ -457,6 +457,12 @@ class Engine:
                 e = resp_err(mid, ERR_BAD_PARAMS, f"unknown run_id {rid!r}", trace) if mid is not None else None
                 return e
             detail = {**run, "budget": self._budget()}
+            try:
+                from .store import run_liveness
+
+                detail["liveness"] = run_liveness(self.store_root, rid, run)
+            except Exception:
+                detail["liveness"] = "unknown"
             return resp_ok(mid, detail, trace, run_id=rid) if mid is not None else None
 
         if method == "run.close":
