@@ -1376,12 +1376,8 @@ class ScopeForgeTUIApp(App):
         done.wait(timeout=300.0)
         return decision_box[0]
 
-    def _tui_question_callback(self, payload: Any):
-        """Blocking thread-safe AskUserQuestion dialog (mirrors approval bridge).
-
-        Echoes {approval_request_id, target} when the payload carries an
-        approval_binding, binding the answer to that exact pending request.
-        """
+    def _tui_question_callback(self, payload: Any) -> str:
+        """Blocking thread-safe AskUserQuestion dialog (mirrors approval bridge)."""
         if not self.is_running:
             return ""
         if threading.get_ident() == getattr(self, "_thread_id", None):
@@ -1401,11 +1397,6 @@ class ScopeForgeTUIApp(App):
         except Exception:
             return ""
         done.wait(timeout=300.0)
-        binding = payload.get("approval_binding") if isinstance(payload, dict) else None
-        if isinstance(binding, dict) and binding.get("request_id"):
-            return {"answer": answer_box[0],
-                    "approval_request_id": binding.get("request_id"),
-                    "target": binding.get("target")}
         return answer_box[0]
 
     def action_show_help(self):

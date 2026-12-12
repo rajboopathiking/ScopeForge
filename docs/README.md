@@ -4,7 +4,7 @@
 
 | Doc | What it covers | Source of truth |
 |---|---|---|
-| **[../CHANGELOG.md](../CHANGELOG.md)** | Release history (`v1.4.2` revert to v1.2.1 codebase; `v1.2.1` task ledger/fork-sync/caches; `v1.2.0` execution reliability Phases 1-4; `v1.1.3` loopback/bg/search fixes; `v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps; `v1.0.0` stable parity sprint; `v0.1.33` Tier-0 + hooks + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, continuous live planner, permissions & release notes) | Git tags & releases |
+| **[../CHANGELOG.md](../CHANGELOG.md)** | Release history (`v1.4.3` revert to v1.1.3 codebase; `v1.1.3` loopback/bg/search fixes; `v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps; `v1.0.0` stable parity sprint; `v0.1.33` Tier-0 + hooks + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, continuous live planner, permissions & release notes) | Git tags & releases |
 | **[SCOPEFORGE_MANUAL.md](SCOPEFORGE_MANUAL.md)** | **Master Guide**: Complete system manual (TUI, LangGraph, RAG, Wiki, Skills, MCP, RoE, and Benchmarks) | Entire Suite Reference |
 | **[setup.md](setup.md)** | Prerequisites, quickstart, layout, daily loop, CLI, lab, providers, verification, packaging, troubleshooting | This file + `README.md` |
 | **[tui_guide.md](tui_guide.md)** | Claude Code & Open Code style Textual TUI user guide, shortcuts, layout, and commands | `scopeforge_engine/tui/` |
@@ -14,7 +14,6 @@
 | **[hackbot.md](hackbot.md)** | Autonomous hackbot planner: attack graph, coverage ledger, Bayesian hypotheses, tool pickup, parallel scheduler; agent tools, skill, MCP server | `scopeforge_engine/hackbot/` |
 | **[hooks.md](hooks.md)** | Lifecycle hooks (`PreToolUse`/`PostToolUse`/`SessionStart`/`Stop`) from `hooks.json` | `scopeforge_engine/hooks.py` |
 | [claude-code-gap-analysis.md](claude-code-gap-analysis.md) | Claude Code feature-parity audit, ROI-ranked backlog | This file |
-| [long-running-reliability-plan.md](long-running-reliability-plan.md) | Durable execution roadmap (v1.2.0–v1.4.0): scope registration, iteration slices, token context, task ledger, checkpoints, detached processes | This file + `agents/graph.py`, `session.py`, `store.py` |
 | **[cybersecurity_harness_comparison.md](cybersecurity_harness_comparison.md)** | Why ScopeForge is better than generic agent harnesses for cybersecurity tasks | Architecture & Evaluation |
 | [architecture.md](architecture.md) | Two-process model, JSON-RPC stdio, run store, dependency rules, diagrams | `apps/terminal` + `services/engine` + `packages/protocol-schema` |
 | [threat-model.md](threat-model.md) | Assets, actors, trust boundaries, abuse cases, mitigations | `plan.md` §16 + `services/engine/src/scopeforge_engine/policy.py` |

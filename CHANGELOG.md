@@ -2,29 +2,11 @@
 
 All notable changes to ScopeForge are documented in this file.
 
-## [1.4.2] — 2026-12-12
+## [1.4.3] — 2026-12-12
 
-### Revert to v1.2.1 Codebase
-- **Full revert of v1.3.0 (detached processes + lifecycle), v1.4.0 (execution budgets + approval history), and v1.4.1 (structured subagents + liveness + LSP diagnostics + session-stability fixes)** following severe session-instability reports (repetition loops, collapsed long runs) in post-1.2.1 builds. Codebase is byte-identical to v1.2.1 (`57b729e`) except this version bump; v1.2.1 behavior is the supported line again. PyPI versions 1.3.0–1.4.1 remain published (immutable) but are no longer the recommended upgrade target — `pip install scopeforge==1.4.2` gets the reverted code. The reverted features may return in later releases only behind stricter regression gates (session-stability soak tests).
-
-## [1.2.1] — 2026-12-12
-
-### Context & Performance (Reliability Plan v1.2.1)
-- **Persistent task ledger (`task_ledger.py`)**: append-only `task.*` events on the RunStore event log with replayed projections — tasks/steps/findings survive restart and compaction. Deterministic validation: step completion requires an evidence reference, completed steps are terminal, blocked steps must restart before completing, task completion refused with in-progress steps. Exposed as `todo_write` (create/add_step/start/complete/block/record_finding/pause/resume/complete_task) and `todo_read`; engagement summary injects the active ledger compactly every turn.
-- **Fork synchronization (`agents/graph.py`)**: fork snapshot refreshes after every tool execution (mid-loop forks inherit latest messages + ledger rendering, not loop-entry state); forked subagents receive the inherited ledger in their system prompt.
-- **Prompt overhead reduction**: tool-catalog cache (by tool-name tuple), project-instructions cache (path+mtime+size fingerprint), skills prompt cache (query+active+roster key, cleared on reload); `context_manager.prompt_overhead_report` baseline helper (system vs total tokens).
-- **Tests**: 7 new tests (`test_task_ledger.py`) — lifecycle + evidence gate, restart replay, tool wiring + summary injection, fork ledger inheritance, mid-loop snapshot refresh, all three caches, overhead report.
-
-## [1.2.0] — 2026-12-12
-
-### Execution Reliability (Long-Running Reliability Plan Phases 1–4)
-See `docs/long-running-reliability-plan.md`.
-
-- **Bound HITL scope authorization (Phase 1)**: `add_authorized_scope` tool asks the operator via `ask_user_question` with a single-use binding (request_id + target + run_id + nonce, 120s TTL) echoed by CLI/TUI transports; plain/replayed/expired answers rejected fail-closed. Forbidden/metadata/private/DNS-fail targets denied before any prompt. Approval registers the scope and syncs engagement (resume-safe). Per-session ask budget (3). Supervisor rule 15: call it instead of probing unscoped targets or investigating internals.
-- **Iteration slices (Phase 2)**: `max_iterations` becomes the slice size; the loop continues across slices to a per-turn ceiling (`SCOPEFORGE_MAX_ITERATIONS_PER_TURN`, default 200) executing pending tool calls instead of forced synthesis. Identical tool+args repeats warn at 3 and stop at 6 (loop guard). `checkpoint.slice` RunStore events per slice; loop stats (`iterations/slices/turn_ceiling/loop_guard_stopped`) merged into `token_usage`.
-- **Token-aware context (Phase 3)**: new `context_manager.py` — chars/4 estimation (tool calls counted), priority-ordered `fit_window` (system > objective > recent, pruned middle → capped digest), budget resolution from env/cfg (defaults 24000/4000, reserve output). Loop builds the initial prompt and re-fits above 75% instead of last-24-messages slicing + per-iteration LLM compaction.
-- **Checkpoint & recovery foundation (Phase 4)**: versioned v1 checkpoints in `run-state.json` (`checkpoints.py`; legacy/unknown-version loads fail soft to None). Completed side-effecting calls are recorded by content hash at slice boundaries and at supervisor completion; on resume, identical side-effecting calls are skipped (`[resume-skip]`) — never replayed. Engagement summary surfaces checkpoint status.
-- **Tests**: 31 new tests across Phases 1–4 (`test_scope_auth.py`, `test_iteration_slices.py`, `test_token_context.py`, `test_checkpoint_recovery.py`). Full suite: **286 Python + 38 TS green**.
+### Revert to v1.1.3 Codebase (Known-Good)
+- **Full revert of the 1.2.x–1.4.x reliability line** (scope HITL tool, iteration slices, token context, checkpoints, task ledger, fork sync, prompt caching, detached processes, execution budgets, approval history, structured subagents, liveness, LSP diagnostics) following session-instability reports. Codebase is byte-identical to v1.1.3 (`08a8878`) except this version bump — v1.1.3 is the last known-good release and the supported line again.
+- **1.2.0 / 1.2.1 preserved for future direction**: tags `v1.2.0`/`v1.2.1` and branches `release/1.2.0` (`47a7148`) / `release/1.2.1` (`57b729e`) retain that work for selective re-land behind stricter regression gates. PyPI versions 1.2.0–1.4.2 remain published (immutable) but are superseded by this release; `pip install -U scopeforge` now lands on the 1.1.3 codebase.
 
 ## [1.1.3] — 2026-12-12
 

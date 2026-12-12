@@ -4,14 +4,10 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
-import hashlib
 import html
 import json
-import os
 import re
-import secrets
 import shutil
-import time
 import uuid
 from typing import Any, Callable, Dict, List, Literal, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -39,17 +35,10 @@ def _extract_chunk_text(chunk_content: Any) -> str:
     return str(chunk_content)
 
 
-_CATALOG_CACHE: Dict[tuple, str] = {}
-
-
 def _format_tools_prompt_catalog(tools: List[Any]) -> str:
     """Format available tools with parameter schemas and clear tool-calling guidelines."""
     if not tools:
         return ""
-    _cache_key = tuple(getattr(t, "name", str(t)) for t in tools)
-    _hit = _CATALOG_CACHE.get(_cache_key)
-    if _hit is not None:
-        return _hit
     lines = [
         "## AVAILABLE TOOLS AND CALLING CONVENTIONS",
         "You have access to the following local tools in this workspace. "
@@ -104,11 +93,7 @@ def _format_tools_prompt_catalog(tools: List[Any]) -> str:
         "- MULTI-STEP LONG RUNNING TASKS: When accomplishing a multi-step objective, execute each step sequentially using your tools. After receiving each tool result, proceed immediately to the next tool until the entire goal is completed.",
         "- NEVER claim you executed an action or describe results in prose without actually invoking the tool.",
     ])
-    _catalog = "\n".join(lines)
-    if len(_CATALOG_CACHE) > 16:
-        _CATALOG_CACHE.clear()
-    _CATALOG_CACHE[_cache_key] = _catalog
-    return _catalog
+    return "\n".join(lines)
 
 
 def _normalize_tool_call(name: str, args: Dict[str, Any], tool_map: Optional[Dict[str, Any]] = None) -> tuple[str, Dict[str, Any]]:
@@ -906,14 +891,10 @@ from ..a2a.protocol import A2AIntent, A2AMessage
 from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
-from ..context_manager import fit_window, needs_compaction, resolve_context_budget
-from ..task_ledger import apply_operation as _ledger_apply
-from ..task_ledger import get_task as _ledger_get
-from ..task_ledger import render_ledger_for_prompt
 from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
-from ..policy import CapabilityMint, check_addresses, is_loopback_literal, policy_from_engagement
+from ..policy import CapabilityMint, policy_from_engagement
 from ..proof_gate import evaluate as proof_gate_evaluate
 from ..rag.engine import LlamaSecRAG
 from ..reports import render_closeout
@@ -1015,9 +996,6 @@ class MultiAgentSecOpsOrchestrator:
         self._fork_snapshot: Dict[str, Any] = {"messages": [], "findings": []}
         # AskUserQuestion transport (set by CLI/TUI; None = no user channel).
         self.question_callback = None
-        # Bound scope-authorization state (single-use pending request).
-        self._pending_scope_approval: Optional[Dict[str, Any]] = None
-        self._scope_ask_count = 0
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
         self.mint = CapabilityMint()
         _classifier = self._build_auto_classifier()
@@ -1059,29 +1037,6 @@ class MultiAgentSecOpsOrchestrator:
             except Exception:
                 pass
         hook_ctx = getattr(self, "_hook_session_context", "")
-        _cp_line = ""
-        if rid:
-            try:
-                from ..checkpoints import load_checkpoint
-
-                _cp = load_checkpoint(self.run_store, rid)
-                if _cp:
-                    _cp_line = (
-                        f"\n- Resume Checkpoint: v{_cp.get('checkpoint_version')} status={_cp.get('status')} "
-                        f"iterations={_cp.get('iteration_count')} "
-                        f"completed-calls={len(_cp.get('completed_call_hashes') or [])} "
-                        "(identical side-effecting calls will be skipped, not replayed)"
-                    )
-            except Exception:
-                _cp_line = ""
-        _ledger_line = ""
-        if rid:
-            try:
-                _lt = _ledger_get(self.run_store, rid)
-                if _lt:
-                    _ledger_line = "\n" + render_ledger_for_prompt(_lt)
-            except Exception:
-                _ledger_line = ""
         return (
             "[Active Engagement State]\n"
             f"- Run ID: {rid or '(ephemeral)'} (Cases: {cases_count}, Evidence Artifacts: {evidence_count})\n"
@@ -1093,8 +1048,6 @@ class MultiAgentSecOpsOrchestrator:
             f"- Specialist Agents Available: recon, audit, exploit, report, dev"
             + (f", {', '.join(custom_names)}" if custom_names else "")
             + (f"\n- SessionStart Hook Output:\n{hook_ctx}" if hook_ctx else "")
-            + _cp_line
-            + _ledger_line
         )
 
     def set_mode(self, mode: str):
@@ -1109,116 +1062,6 @@ class MultiAgentSecOpsOrchestrator:
             gate.add_scope(target)
             return f"Added '{target}' to authorized scopes"
         return "ScopeGate middleware not found"
-
-    def _request_scope_authorization(self, target: str) -> str:
-        """HITL-bound scope registration (Phase 1): ask → verify binding → register+persist.
-
-        The human approval is cryptographically bound to this exact request
-        (request_id + target + run_id + nonce, single-use, 120s TTL) and echoed
-        back by the CLI/TUI question transport. Plain/unbound answers, replayed
-        approvals, expired bindings, forbidden/metadata/private targets, DNS
-        failures, and missing user channels all fail closed BEFORE any prompt
-        or registration. Only on a verified approve does deterministic code
-        register the scope and sync it into the run engagement (resume-safe).
-        """
-        gate = self.pipeline.get_scope_gate()
-        if gate is None:
-            return json.dumps({"status": "DENIED", "error": "ScopeGate middleware not found"})
-        host = gate._clean_host(target or "")
-        if not host:
-            return json.dumps({"status": "DENIED", "error": "empty target"})
-        already_ok, _why = gate._is_authorized(host)
-        if already_ok:
-            return json.dumps({"status": "AUTHORIZED", "target": host, "already_scoped": True,
-                                 "scopes": sorted(gate.authorized_scopes)})
-        if is_loopback_literal(host):
-            return json.dumps({"status": "AUTHORIZED", "target": host, "already_scoped": True,
-                                 "note": "literal loopback is exempt in live mode; no registration needed",
-                                 "scopes": sorted(gate.authorized_scopes)})
-        forbidden, fb_reason = gate._is_forbidden(host)
-        if forbidden:
-            return json.dumps({"status": "DENIED", "target": host, "error": fb_reason})
-        # Address safety BEFORE prompting: never ask to approve metadata/private targets.
-        try:
-            if gate._is_ip(host):
-                _ips = [host]
-            else:
-                _ips = gate._resolver(host)
-        except OSError as exc:
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": f"DNS resolution failed for '{host}': {exc}"})
-        ok_ip, why_ip = check_addresses(_ips, False)
-        if not ok_ip:
-            return json.dumps({"status": "DENIED", "target": host, "error": why_ip})
-        # No user channel → fail closed without prompting.
-        _ctx = get_security_context()
-        cb = getattr(_ctx, "question_callback", None) if _ctx is not None else None
-        if cb is None:
-            cb = getattr(self, "question_callback", None)
-        if cb is None:
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": "no interactive user channel; scope cannot be broadened headlessly"})
-        # Anti-spam: at most 3 scope asks per orchestrator (session).
-        self._scope_ask_count = int(getattr(self, "_scope_ask_count", 0) or 0) + 1
-        if self._scope_ask_count > 3:
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": "scope-ask budget exhausted for this session; use /scope add manually"})
-        binding = {
-            "request_id": secrets.token_hex(16),
-            "target": host,
-            "run_id": getattr(self.session, "run_id", None) or "ephemeral",
-            "nonce": secrets.token_hex(8),
-            "expires_at": time.time() + 120,
-        }
-        self._pending_scope_approval = binding
-        payload = {
-            "question": (
-                f"Add '{host}' to the authorized scope? Approving registers this exact "
-                "target for active testing in this session (persisted across resume). "
-                "Denying leaves ScopeGate unchanged."
-            ),
-            "options": [
-                {"label": "Approve — add to scope", "description": f"Register {host} and proceed"},
-                {"label": "Deny", "description": "Do not add; stop probing this target"},
-            ],
-            "approval_binding": binding,
-        }
-        try:
-            ans = cb(payload)
-        except Exception as exc:
-            self._pending_scope_approval = None
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": f"approval callback failed: {exc}"[:300]})
-        # Single-use: pop BEFORE verification so replays can never match.
-        pending = self._pending_scope_approval
-        self._pending_scope_approval = None
-        if pending is None or not isinstance(ans, dict):
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": "unbound approval answer rejected (fail-closed)"})
-        if (ans.get("approval_request_id") != pending["request_id"]
-                or ans.get("target") != pending["target"]):
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": "approval binding mismatch — approval rejected"})
-        if time.time() > float(pending.get("expires_at") or 0):
-            return json.dumps({"status": "DENIED", "target": host, "error": "approval request expired"})
-        label = str(ans.get("answer") or ans.get("label") or "")
-        if not label.startswith("Approve"):
-            return json.dumps({"status": "DENIED", "target": host,
-                                 "error": "operator declined scope authorization"})
-        try:
-            self.add_authorized_scope(host)
-        except Exception as exc:
-            return json.dumps({"status": "DENIED", "target": host, "error": str(exc)[:300]})
-        rid = getattr(self.session, "run_id", None)
-        if rid:
-            try:
-                self.session.sync_policy_to_run(rid, self.pipeline,
-                                                  session_mode=self.get_current_mode())
-            except Exception:
-                pass
-        return json.dumps({"status": "AUTHORIZED", "target": host,
-                              "request_id": pending["request_id"],
-                              "scopes": sorted(gate.authorized_scopes)})
 
     def get_current_mode(self) -> str:
         """Get the current ScopeGate execution mode."""
@@ -1258,17 +1101,6 @@ class MultiAgentSecOpsOrchestrator:
 
         sections: List[str] = []
         seen: set[Path] = set()
-        # Fingerprint cache: rules files rarely change mid-session.
-        try:
-            _fp = tuple(
-                (str(p), p.stat().st_mtime_ns, p.stat().st_size)
-                for p in candidates if p.exists() and p.is_file()
-            )
-        except OSError:
-            _fp = ()
-        _cache = getattr(self, "_proj_rules_cache", None)
-        if _cache is not None and _fp and _cache[0] == _fp:
-            return _cache[1]
         total_chars = 0
         MAX_TOTAL = 10000
         for p in candidates:
@@ -1292,12 +1124,7 @@ class MultiAgentSecOpsOrchestrator:
                         break
             except OSError:
                 continue
-        _joined = "\n".join(sections)
-        try:
-            self._proj_rules_cache = (_fp, _joined)
-        except Exception:
-            pass
-        return _joined
+        return "\n".join(sections)
 
     def _build_auto_classifier(self):
         """LLM classifier for permission_mode='auto' (env-gated, fail-closed).
@@ -1596,10 +1423,6 @@ class MultiAgentSecOpsOrchestrator:
             except Exception:
                 _fork_msgs = _src[-12:]
             _fork_findings = list(_snapshot.get("findings", []) or [])
-        if _fork in ("full", "summary"):
-            _snap_ledger_txt = _snapshot.get("task_ledger") if isinstance(_snapshot, dict) else None
-            if _snap_ledger_txt:
-                sys_p = sys_p + f"\n\n[Inherited task ledger]\n{_snap_ledger_txt}"
 
         self.a2a_bus.send(
             sender="Supervisor",
@@ -1896,31 +1719,6 @@ class MultiAgentSecOpsOrchestrator:
                                        worktree_name=worktree_name or "",
                                        fork_context=fork_context or "none")
 
-        def _todo_write_func(operation: str, task_id: str = "", goal: str = "",
-                             step_id: str = "", title: str = "",
-                             evidence_ref: str = "", reason: str = "") -> str:
-            try:
-                rid = getattr(self.session, "run_id", None)
-                if not rid:
-                    rid = self.session.ensure_run(mode=self.get_current_mode(), pipeline=self.pipeline)
-                proj = _ledger_apply(
-                    self.run_store, rid, operation,
-                    task_id=task_id or "", goal=goal or "", step_id=step_id or "",
-                    title=title or "", evidence_ref=evidence_ref or "", reason=reason or "")
-                return json.dumps({"ok": True, "run_id": rid, "task": proj}, indent=2, default=str)
-            except Exception as exc:
-                return json.dumps({"ok": False, "error": str(exc)[:500]})
-
-        def _todo_read_func(task_id: str = "") -> str:
-            try:
-                rid = getattr(self.session, "run_id", None)
-                if not rid:
-                    return json.dumps({"tasks": {}, "note": "no active run yet"})
-                return json.dumps({"run_id": rid, "task": _ledger_get(self.run_store, rid, task_id or "")},
-                                  indent=2, default=str)
-            except Exception as exc:
-                return json.dumps({"ok": False, "error": str(exc)[:500]})
-
         def _run_isolated_skill_func(skill_name: str, task: str) -> str:
             skill = self.skill_mgr.get_skill(skill_name)
             if skill is None:
@@ -2058,7 +1856,8 @@ class MultiAgentSecOpsOrchestrator:
                 return json.dumps({"error": str(e)[:500], "server": server, "task_id": task_id})
 
         def _add_scope_func(target: str) -> str:
-            return self._request_scope_authorization(target)
+            msg = self.add_authorized_scope(target)
+            return json.dumps({"status": "SUCCESS", "message": msg, "target": target})
 
         def _set_execution_mode_func(mode: str) -> str:
             prev = self.get_current_mode()
@@ -2144,22 +1943,6 @@ class MultiAgentSecOpsOrchestrator:
                 description="Run a skill in an isolated subagent context (its instructions + allowed-tools only, fresh window). Use for skills declared with 'context: fork'. Args: skill_name, task.",
             ),
             StructuredTool.from_function(
-                func=_todo_write_func,
-                name="todo_write",
-                description=(
-                    "Persistent task ledger operations (survive compaction/restart). "
-                    "operation: create(goal) | add_step(title) | start(step_id) | "
-                    "complete(step_id, evidence_ref REQUIRED) | block(step_id, reason) | "
-                    "record_finding(evidence_ref) | pause | resume | complete_task. "
-                    "Use for any multi-step objective; keep the ledger current as you work."
-                ),
-            ),
-            StructuredTool.from_function(
-                func=_todo_read_func,
-                name="todo_read",
-                description="Read the persistent task ledger (current task projection: goal, steps+statuses, findings). Optional task_id for a specific task.",
-            ),
-            StructuredTool.from_function(
                 func=_add_mcp_server_func,
                 name="add_mcp_server",
                 description="Add and activate a Model Context Protocol (MCP) server by name and command line.",
@@ -2208,16 +1991,6 @@ class MultiAgentSecOpsOrchestrator:
                 func=_set_execution_mode_func,
                 name="set_execution_mode",
                 description="Switch the ScopeGate execution mode yourself (plan|artifacts|audit|redteam|blueteam|live). Use EnterPlanMode-style discipline: escalate to live only when the task genuinely requires active verification against in-scope targets.",
-            ),
-            StructuredTool.from_function(
-                func=_add_scope_func,
-                name="add_authorized_scope",
-                description=(
-                    "Register a target in the authorized scope — asks the human operator first "
-                    "(single HITL prompt bound to this exact request). Call this when a needed target "
-                    "is not in scope (check get_scope_status first); never probe an unscoped target and "
-                    "never investigate ScopeForge internals to work around scope. Returns AUTHORIZED/DENIED."
-                ),
             ),
         ] + self._get_run_workflow_tools()
 
@@ -2280,17 +2053,6 @@ class MultiAgentSecOpsOrchestrator:
             pass
         return compacted
 
-    # Tools whose identical re-execution after an interruption must be skipped
-    # when a resume checkpoint proves they already completed (Phase 4 idempotency).
-    SIDE_EFFECTING_TOOLS = {
-        "edit_file", "write_file", "append_file", "store_large_file",
-        "git_commit_tool", "bash_cli", "bash_security_exec",
-        "falsifiable_poc_runner", "recon_port_scan", "web_surface_probe",
-        "capture_screenshot", "add_mcp_server", "install_skill",
-        "add_authorized_scope", "worktree_create", "worktree_remove",
-        "bash_background_run", "bash_background_kill",
-    }
-
     async def _execute_react_agent_loop(
         self,
         agent_name: str,
@@ -2308,24 +2070,9 @@ class MultiAgentSecOpsOrchestrator:
             }
         except Exception:
             pass
-        # Resume reconciliation seed (Phase 4): side-effecting calls already
-        # completed before an interruption must never replay.
-        _resumed_hashes: set = set()
-        _completed_calls: List[Dict[str, Any]] = []
-        _completed_hashes: set = set()
-        try:
-            from ..checkpoints import completed_call_hashes, load_checkpoint
-
-            _rid0 = state.get("run_id") or getattr(self.session, "run_id", None)
-            if _rid0:
-                _resumed_hashes = completed_call_hashes(
-                    load_checkpoint(self.run_store, _rid0))
-        except Exception:
-            _resumed_hashes = set()
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
         is_mock = self._is_mock_model(chat_model, active_cfg)
-        _ctx_budget, _ctx_reserve = resolve_context_budget(active_cfg)
 
         tool_map = {getattr(t, "name", str(t)): t for t in tools}
         model_to_call = chat_model
@@ -2340,10 +2087,7 @@ class MultiAgentSecOpsOrchestrator:
         if catalog_text:
             full_system_prompt = f"{system_prompt}\n\n{catalog_text}"
 
-        prompt_msgs = fit_window(
-            [SystemMessage(content=full_system_prompt)] + list(state["messages"]),
-            token_budget=_ctx_budget, reserve_output_tokens=_ctx_reserve,
-        )
+        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-24:])
         local_only = self._is_local_provider(active_cfg)
         prompt_msgs = self.pipeline.run_before_llm(
             prompt_msgs,
@@ -2352,51 +2096,6 @@ class MultiAgentSecOpsOrchestrator:
         cb = _stream_callback_var.get()
         total_usage = {"input_tokens": 0, "output_tokens": 0}
 
-        # -- Execution slices (Phase 2): max_iterations is the slice size;
-        # the loop continues across slices until the per-turn ceiling
-        # (SCOPEFORGE_MAX_ITERATIONS_PER_TURN, default 200) or the model
-        # stops emitting tool calls. Pending tool calls are never discarded
-        # at slice boundaries; a checkpoint event is recorded per slice.
-        _slice_size = max(1, int(max_iterations or 25))
-        try:
-            import os as _os_env
-
-            _ceiling_env = int(_os_env.environ.get("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", "200") or 200)
-        except (TypeError, ValueError):
-            _ceiling_env = 200
-        turn_ceiling = max(_slice_size, min(_ceiling_env, 10000))
-        _slices_done = [0]
-        _checkpointed_at: set = set()
-        _call_counts: Dict[str, int] = {}
-        _warned_hashes: set = set()
-        _loop_guard_stop = False
-
-        def _slice_checkpoint(it: int) -> None:
-            _slices_done[0] += 1
-            _rid = state.get("run_id") or getattr(self.session, "run_id", None)
-            if _rid:
-                try:
-                    self.run_store.append_event(_rid, {
-                        "method": "checkpoint.slice",
-                        "params": {"agent": agent_name, "iteration": it,
-                                   "slice": _slices_done[0], "turn_ceiling": turn_ceiling},
-                    })
-                    self.run_store.checkpoint(_rid)
-                except Exception:
-                    pass
-                try:
-                    from ..checkpoints import write_checkpoint
-
-                    write_checkpoint(self.run_store, _rid, {
-                        "status": "running", "agent": agent_name,
-                        "iteration_count": int(it), "slices": int(_slices_done[0]),
-                        "turn_ceiling": int(turn_ceiling),
-                        "completed_call_hashes": sorted(_completed_hashes),
-                        "completed_calls": list(_completed_calls[-50:]),
-                    })
-                except Exception:
-                    pass
-
         try:
             current_msgs = list(prompt_msgs)
             iteration = 0
@@ -2404,17 +2103,14 @@ class MultiAgentSecOpsOrchestrator:
             response = AIMessage(content="")
             native_tools_supported = True
 
-            while iteration < turn_ceiling:
-                if iteration > 0 and iteration % _slice_size == 0 and iteration not in _checkpointed_at:
-                    _checkpointed_at.add(iteration)
-                    _slice_checkpoint(iteration)
-                # Token-aware window (Phase 3): deterministic fit replaces
-                # count-based LLM compaction; objective + system always pinned.
-                if needs_compaction(current_msgs, token_budget=_ctx_budget,
-                                     reserve_output_tokens=_ctx_reserve):
-                    current_msgs = fit_window(
-                        current_msgs, token_budget=_ctx_budget,
-                        reserve_output_tokens=_ctx_reserve)
+            while iteration < max_iterations:
+                current_msgs = await self._compact_messages_with_llm(
+                    chat_model,
+                    current_msgs,
+                    max_messages=24,
+                    is_mock=is_mock,
+                    run_id=state.get("run_id"),
+                )
                 full_chunks = []
                 accumulated_stream = ""
 
@@ -2632,7 +2328,7 @@ class MultiAgentSecOpsOrchestrator:
                         not _goal_looks_conversational
                         and _task_needs_exec and _tool_msgs_so_far == 0
                         and (_claims_success or len(content_str) > 400)
-                        and forced_exec_retries < 4 and iteration < turn_ceiling - 1
+                        and forced_exec_retries < 4 and iteration < max_iterations - 1
                     )
                     # ── Fabricated-completion guard (general operational goals) ───────────
                     # The goal is operational (port scan/nmap/recon/…), NO tool has run yet,
@@ -2644,7 +2340,7 @@ class MultiAgentSecOpsOrchestrator:
                         and _tool_msgs_so_far == 0
                         and _goal_is_op
                         and _claims_execution(content_str)
-                        and forced_exec_retries < 4 and iteration < turn_ceiling - 1
+                        and forced_exec_retries < 4 and iteration < max_iterations - 1
                     )
                     if _is_planning_only or _is_hallucinated_exec or _is_fabricated_completion:
                         # Inject a continuation prompt to push from planning → acting
@@ -2686,7 +2382,6 @@ class MultiAgentSecOpsOrchestrator:
                 current_msgs.append(iter_resp)
 
                 parsed_calls = []
-                tc_hashes = []
                 for tc in tool_calls:
                     tc_name = tc.get("name", "")
                     tc_args = tc.get("args", {})
@@ -2697,92 +2392,47 @@ class MultiAgentSecOpsOrchestrator:
                             tc_args = {}
                     tc_id = tc.get("id") or f"call_{tc_name}_{iteration}"
                     parsed_calls.append((tc_name, tc_args, tc_id))
-                    _h = hashlib.sha256(json.dumps(
-                        {"t": tc_name, "a": tc_args}, sort_keys=True, default=str).encode()).hexdigest()
-                    _call_counts[_h] = _call_counts.get(_h, 0) + 1
-                    tc_hashes.append((_h, tc_name))
                     if cb:
                         cb(agent_name.lower(), json.dumps({"__type__": "tool_call", "name": tc_name, "args": tc_args}))
-
-                async def _exec_one(tc_name, tc_args, tc_id, _h):
-                    # Resume reconciliation: identical side-effecting calls that
-                    # already completed before an interruption are never replayed.
-                    if _h in _resumed_hashes and tc_name in self.SIDE_EFFECTING_TOOLS:
-                        return (f"[resume-skip: identical {tc_name} call already completed "
-                                "before interruption; not replayed]")
-                    if tc_name not in tool_map:
-                        return f"Tool '{tc_name}' is not registered."
-                    out = await asyncio.to_thread(
-                        self._invoke_tool_safely, tool_map[tc_name], tc_args,
-                        f"{agent_name.capitalize()}Agent")
-                    if (tc_name in self.SIDE_EFFECTING_TOOLS
-                            and not str(out).startswith(("[Tool Blocked", "[Hook Blocked"))):
-                        _completed_hashes.add(_h)
-                        _completed_calls.append({"hash": _h, "tool": tc_name})
-                    return out
 
                 can_run_parallel = len(parsed_calls) > 1 and all(
                     name in READ_ONLY_PARALLEL_TOOLS and name in tool_map for name, _, _ in parsed_calls
                 )
                 if can_run_parallel:
                     results = await asyncio.gather(*(
-                        _exec_one(tc_name, tc_args, tc_id, _h)
-                        for (tc_name, tc_args, tc_id), (_h, _tn) in zip(parsed_calls, tc_hashes)
+                        asyncio.to_thread(
+                            self._invoke_tool_safely,
+                            tool_map[tc_name],
+                            tc_args,
+                            f"{agent_name.capitalize()}Agent",
+                        )
+                        for tc_name, tc_args, _ in parsed_calls
                     ))
                     for (tc_name, _tc_args, tc_id), t_out in zip(parsed_calls, results):
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
                 else:
-                    for (tc_name, tc_args, tc_id), (_h, _tn) in zip(parsed_calls, tc_hashes):
+                    for tc_name, tc_args, tc_id in parsed_calls:
                         await asyncio.sleep(0.01)
-                        t_out = await _exec_one(tc_name, tc_args, tc_id, _h)
+                        if tc_name in tool_map:
+                            t_out = await asyncio.to_thread(
+                                self._invoke_tool_safely,
+                                tool_map[tc_name],
+                                tc_args,
+                                f"{agent_name.capitalize()}Agent",
+                            )
+                        else:
+                            t_out = f"Tool '{tc_name}' is not registered."
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         await asyncio.sleep(0.01)
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
 
-                # Loop guard: warn at 3 identical calls, stop at 6.
-                _warn_now = []
-                for _h, _tn in tc_hashes:
-                    _c = _call_counts.get(_h, 0)
-                    if _c >= 6:
-                        _loop_guard_stop = True
-                    elif _c >= 3 and _h not in _warned_hashes:
-                        _warned_hashes.add(_h)
-                        _warn_now.append(_tn)
-                if _warn_now:
-                    current_msgs.append(HumanMessage(content=(
-                        f"[LoopGuard] You have called {', '.join(sorted(set(_warn_now)))} with identical "
-                        "arguments repeatedly. Vary your approach or finish with a summary — "
-                        "identical retries will be stopped."
-                    )))
-                # Fork-snapshot refresh (Phase 5): mid-loop forks inherit the
-                # latest messages + task ledger, not loop-entry state.
-                try:
-                    _snap_rid = state.get("run_id") or getattr(self.session, "run_id", None)
-                    _snap_ledger = None
-                    if _snap_rid:
-                        _snap_ledger = render_ledger_for_prompt(
-                            _ledger_get(self.run_store, _snap_rid)) or None
-                    self._fork_snapshot = {
-                        "messages": list(current_msgs),
-                        "findings": list(state.get("findings", []) or []),
-                        "task_ledger": _snap_ledger,
-                    }
-                except Exception:
-                    pass
                 response = iter_resp
-                if _loop_guard_stop:
-                    response = AIMessage(content=(
-                        "🛑 **Stopped: repeated identical tool calls detected (loop guard).** "
-                        "The same tool + arguments were invoked ≥6 times without progress. "
-                        "Summarize what was accomplished and what remains instead of retrying."
-                    ))
-                    break
 
-            # Synthesis safeguard for multi-step workflows or turn-ceiling limits
-            if (iteration >= turn_ceiling and getattr(response, "tool_calls", None)) or (
+            # Synthesis safeguard for multi-step workflows or iteration limits
+            if (iteration >= max_iterations and getattr(response, "tool_calls", None)) or (
                 not str(getattr(response, "content", "") or "").strip() and iteration > 0
             ):
                 synth_msgs = _compact_context(list(current_msgs), max_messages=16)
@@ -3155,30 +2805,6 @@ class MultiAgentSecOpsOrchestrator:
         else:
             response.content = clean_res
 
-        try:
-            total_usage.update({
-                "iterations": int(iteration),
-                "slices": int(_slices_done[0]),
-                "turn_ceiling": int(turn_ceiling),
-                "loop_guard_stopped": bool(_loop_guard_stop),
-            })
-        except Exception:
-            pass
-        try:
-            if agent_name == "supervisor":
-                _ridf = state.get("run_id") or getattr(self.session, "run_id", None)
-                if _ridf:
-                    from ..checkpoints import write_checkpoint
-
-                    write_checkpoint(self.run_store, _ridf, {
-                        "status": "completed", "agent": agent_name,
-                        "iteration_count": int(iteration), "slices": int(_slices_done[0]),
-                        "turn_ceiling": int(turn_ceiling),
-                        "completed_call_hashes": sorted(_completed_hashes | _resumed_hashes),
-                        "completed_calls": list(_completed_calls[-50:]),
-                    })
-        except Exception:
-            pass
         response = self.pipeline.run_after_llm(response, {"agent": agent_name.capitalize()})
         return {
             "active_agent": agent_name.lower(),
@@ -3329,11 +2955,7 @@ class MultiAgentSecOpsOrchestrator:
                 "parameter or bash_background_run + poll. Literal loopback (127.0.0.1/localhost) is allowed in live "
                 "mode with empty scope for testing your own dev server; everything else still needs /scope add.\n"
                 "14. EXPLORATION BUDGET: after ~5 discovery actions without writing or executing code, stop researching "
-                "and act on partial knowledge — verify by execution, not by reading more framework source.\n"
-                "15. SCOPE AUTHORIZATION: when a target you need is not in authorized scopes, call "
-                "add_authorized_scope(target) — it asks the operator directly and registers on approval. Never probe "
-                "an unscoped target first and never read ScopeForge's own source to work around scope; if it returns "
-                "DENIED, stop and report instead of retrying probes.\n\n"
+                "and act on partial knowledge — verify by execution, not by reading more framework source.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
