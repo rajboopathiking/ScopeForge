@@ -133,7 +133,7 @@ class SidebarWidget(Widget):
                     f"• [bold]{s['name']}[/]: {'[green]ENABLED[/]' if s['enabled'] else '[dim]DISABLED[/]'}\n  cmd: {s['command'][:25]}..."
                     for s in self.mcp.list_servers()
                 )
-                yield Static(mcp_text or "No MCP servers configured.", classes="sidebar-content")
+                yield Static(mcp_text or "No MCP servers configured.", id="mcp-list", classes="sidebar-content")
 
             # Tab 6: Findings
             with TabPane("Findings", id="tab-findings"):
@@ -142,6 +142,37 @@ class SidebarWidget(Widget):
 
     def on_mount(self):
         self.update_wiki_preview()
+
+    def update_mcp_panel(self):
+        """Re-render MCP tab from live registry state (was compose-time only)."""
+        try:
+            widget = self.query_one("#mcp-list", Static)
+        except Exception:
+            return
+        try:
+            health = self.mcp.health()
+        except Exception:
+            health = []
+        lines = []
+        for s in health:
+            state = "[green]ENABLED[/]" if s["enabled"] else "[dim]DISABLED[/]"
+            tools_note = f" · {s['tools']} tools" if s["tools"] is not None else ""
+            err_note = f" [red]error: {s['error'][:60]}[/]" if s.get("error") else ""
+            lines.append(f"• [bold]{s['name']}[/]: {state}{tools_note}{err_note}")
+        widget.update("\n".join(lines) or "No MCP servers configured.")
+
+    def update_skills_panel(self):
+        """Re-render Skills tab after installs/activations (was compose-time only)."""
+        try:
+            widget = self.query_one("#skills-list", Static)
+        except Exception:
+            return
+        text = "\n\n".join(
+            f"• [bold green]{s.name}[/]: {s.description[:45]}...\n"
+            f"  [dim]triggers: {', '.join(s.triggers[:3])}[/]"
+            for s in self.skill_mgr.list_skills()
+        )
+        widget.update(text or "No skills discovered.")
 
     def update_wiki_preview(self):
         try:

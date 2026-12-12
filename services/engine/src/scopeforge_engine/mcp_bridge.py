@@ -20,6 +20,7 @@ class MCPBridge:
         self.registry = MCPRegistry(self.home)
         self.client = MCPClient(self.registry)
         self._tools_cache: Dict[str, Tuple[float, List[MCPTool]]] = {}
+        self._discovery_errors: Dict[str, str] = {}
         self._cache_ttl_s = 60.0
         self._ensure_sample_servers()
 
@@ -77,19 +78,48 @@ class MCPBridge:
             return hit[1]
         try:
             found = self.client.list_tools_sync(server, timeout_s=15.0)
-        except Exception:
-            found = []
+        except Exception as exc:
+            # Honest failure: record it and do NOT cache — the next call must
+            # retry instead of serving a poisoned empty result for 60s.
+            self._discovery_errors[server.name] = str(exc)[:300]
+            return []
+        self._discovery_errors.pop(server.name, None)
         self._tools_cache[server.name] = (now, found)
         return found
+
+    def health(self) -> List[Dict[str, Any]]:
+        """Per-server truthful status for doctor/status surfaces.
+
+        `tools` is the discovered count for enabled servers (live discovery),
+        `error` carries the last discovery failure. Disabled servers report
+        tools=None (never probed) — they're registered, not "connected".
+        """
+        out: List[Dict[str, Any]] = []
+        for s in self.registry.list_servers():
+            entry: Dict[str, Any] = {
+                "name": s["name"], "enabled": bool(s["enabled"]),
+                "tools": None, "error": self._discovery_errors.get(s["name"], ""),
+            }
+            if s["enabled"]:
+                for srv in self.registry.get_enabled():
+                    if srv.name == s["name"]:
+                        entry["tools"] = len(self._discover_cached(srv))
+                        entry["error"] = self._discovery_errors.get(srv.name, "")
+                        break
+            out.append(entry)
+        return out
 
     def refresh(self, server_name: Optional[str] = None) -> Dict[str, Any]:
         """Clear discovery cache (e.g. after `/mcp enable`) so future MCPs appear."""
         if server_name:
             self._tools_cache.pop(server_name, None)
+            self._discovery_errors.pop(server_name, None)
             matched = [s for s in self.registry.get_enabled() if s.name == server_name]
             count = len(self._discover_cached(matched[0])) if matched else 0
-            return {"server": server_name, "tools": count}
+            return {"server": server_name, "tools": count,
+                    "error": self._discovery_errors.get(server_name, "")}
         self._tools_cache.clear()
+        self._discovery_errors.clear()
         total = sum(len(self._discover_cached(s)) for s in self.registry.get_enabled())
         return {"tools": total}
 

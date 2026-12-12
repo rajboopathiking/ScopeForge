@@ -95,6 +95,7 @@ class OpenAICompatAdapter:
         auth_header: str = 'Authorization',
         auth_scheme: str = 'Bearer',
         extra_query: dict | None = None,
+        extra_headers: dict | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.credential = credential
@@ -114,6 +115,7 @@ class OpenAICompatAdapter:
         self.auth_header = auth_header
         self.auth_scheme = auth_scheme
         self.extra_query = extra_query or {}
+        self.extra_headers = dict(extra_headers or {})
         self.attempts = 0  # test hook: HTTP attempts for the last stream()
 
     def _headers(self) -> dict[str, str]:
@@ -121,6 +123,7 @@ class OpenAICompatAdapter:
         if self.credential is not None:
             value = resolve(self.credential, self.provider_name)
             headers[self.auth_header] = f"{self.auth_scheme} {value}" if self.auth_scheme else value
+        headers.update(self.extra_headers)
         return headers
 
     def _client_for(self) -> httpx.AsyncClient:

@@ -8,6 +8,12 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from .models import LLMConfig, ProviderType
 from .mock import MockSecOpsChatModel
 
+# Stable per-process OpenCode session id (x-opencode-session header): Zen uses
+# it for sticky routing + prompt-cache warmth across requests in a session.
+import uuid as _uuid
+
+_OPENCODE_SESSION = _uuid.uuid4().hex
+
 
 def _normalize_ollama_base(base: str | None) -> str:
     """Ollama OpenAI-compat endpoint must end with /v1 for ChatOpenAI."""
@@ -103,9 +109,15 @@ def create_chat_model(config: LLMConfig) -> BaseChatModel:
                     api_key = api_key or os.getenv("OPENROUTER_API_KEY")
                 elif base_url and "groq" in base_url:
                     api_key = api_key or os.getenv("GROQ_API_KEY")
+                elif base_url and "opencode.ai" in base_url:
+                    api_key = api_key or os.getenv("OPENCODE_API_KEY")
                 elif not base_url and not api_key:
                     api_key = os.getenv("OPENAI_API_KEY")
             headers = dict(config.extra_headers)
+            if base_url and "opencode.ai" in base_url:
+                # OpenCode Go/Zen sticky session routing + prompt-cache warmth.
+                api_key = api_key or os.getenv("OPENCODE_API_KEY")
+                headers.setdefault("x-opencode-session", _OPENCODE_SESSION)
             if provider == ProviderType.OPENROUTER or (base_url and "openrouter" in base_url):
                 api_key = api_key or os.getenv("OPENROUTER_API_KEY")
                 base_url = base_url or "https://openrouter.ai/api/v1"

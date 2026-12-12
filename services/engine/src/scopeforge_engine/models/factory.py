@@ -51,7 +51,8 @@ def build_adapter(provider_type: str, *, base_url: str = "",
 
         return OllamaAdapter(base_url=base_url or "http://localhost:11434",
                              credential=credential, transport_override=transport)
-    if provider_type in ("vllm", "lmstudio", "openrouter", "azure-openai"):
+    if provider_type in ("vllm", "lmstudio", "openrouter", "azure-openai",
+                         "opencode-go", "opencode-go-anthropic"):
         from .presets import build_preset_adapter
 
         return build_preset_adapter(provider_type, base_url=base_url,

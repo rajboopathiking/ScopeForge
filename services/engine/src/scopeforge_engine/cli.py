@@ -281,6 +281,9 @@ class ScopeForgeSlashCompleter(Completer):
         ("/model add", "Register a custom LLM model (interactive wizard or inline)"),
         ("/config", "View or update provider settings (key, model, base URL)"),
         ("/scope", "Inspect or add authorized target domains/IPs"),
+        ("/skill", "List, activate, deactivate, reload, or install agent skills"),
+        ("/tools", "List callable built-in and discovered MCP tools"),
+        ("/hooks", "List lifecycle hooks (PreToolUse/PostToolUse/SessionStart/Stop)"),
         ("/permissions", "Manage permission modes and scoped allow/deny rules"),
         ("/agent", "Direct next prompt to a specific agent (recon, audit, exploit, dev)"),
         ("/diff", "View git diff of uncommitted workspace modifications"),
@@ -563,7 +566,9 @@ class ScopeForgeCLI:
             cwd_str = "..." + cwd_str[-39:]
 
         skills_count = len(self.skill_mgr.list_skills())
-        mcp_count = len(self.mcp.list_servers())
+        _mcp_all = self.mcp.list_servers()
+        mcp_count = len(_mcp_all)
+        mcp_enabled = sum(1 for s in _mcp_all if s.get("enabled"))
         run_display = (
             f"[bold cyan]{self.run_id}[/] [dim]({len(self.chat_history)} restored msgs)[/]"
             if self.run_id
@@ -578,7 +583,7 @@ class ScopeForgeCLI:
             f"[bold]Scope:[/]    {scope_display}\n"
             f"[bold]Run:[/]      {run_display}\n"
             f"[bold]Dir:[/]      [dim]{cwd_str}[/]\n"
-            f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_count} MCP servers · SQLite FTS5 RAG online[/dim]\n\n"
+            f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_enabled}/{mcp_count} MCP servers enabled · SQLite FTS5 RAG online[/dim]\n\n"
             f"[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to cycle · [bold white]/model[/] to switch LLM[/dim]"
         )
 
@@ -1085,6 +1090,70 @@ class ScopeForgeCLI:
         elif cmd == "/cost":
             self._show_cost()
 
+        elif cmd in ("/skill", "/skills"):
+            sub = (args[0].lower() if args else "list")
+            if sub == "list":
+                skills = self.skill_mgr.list_skills()
+                self.console.print(f"[bold]Skills ({len(skills)} discovered):[/]")
+                for s in skills:
+                    marker = "[bold green][ACTIVE][/]" if s.name in self.skill_mgr.active_skills else "[dim][inactive][/]"
+                    self.console.print(f"  • [cyan]{s.name}[/] {marker} [dim]{s.description[:70]}[/dim]")
+                self.console.print("[dim]Activate: /skill activate <name> · Deactivate: /skill deactivate <name> · Reload from disk: /skill reload[/dim]")
+            elif sub == "activate" and len(args) > 1:
+                ok = self.skill_mgr.activate_skill(args[1])
+                self.console.print(f"[{'green' if ok else 'red'}]{'✓ Activated' if ok else '✗ Unknown skill'}[/] [cyan]{args[1]}[/]")
+            elif sub == "deactivate" and len(args) > 1:
+                ok = self.skill_mgr.deactivate_skill(args[1])
+                self.console.print(f"[{'green' if ok else 'yellow'}]{'✓ Deactivated' if ok else 'Skill was not active'}[/] [cyan]{args[1]}[/]")
+            elif sub == "reload":
+                res = self.skill_mgr.reload()
+                self.console.print(f"[green]✓ Skills reloaded:[/] {res}")
+            elif sub == "install" and len(args) > 1:
+                ok, msg, installed = self.skill_mgr.install_skill_from_repo(args[1])
+                if ok:
+                    for s in installed:
+                        self.skill_mgr.activate_skill(s)
+                    self.console.print(f"[green]✓ {msg}[/] Installed: {', '.join(installed)}")
+                else:
+                    self.console.print(f"[red]✗ Skill installation failed: {msg}[/]")
+            elif sub not in ("list",) and len(args) == 1 and self.skill_mgr.get_skill(args[0]):
+                # Bare /skill <name> toggles activation (TUI parity).
+                if args[0] in self.skill_mgr.active_skills:
+                    self.skill_mgr.deactivate_skill(args[0])
+                    self.console.print(f"[yellow]Deactivated[/] [cyan]{args[0]}[/]")
+                else:
+                    self.skill_mgr.activate_skill(args[0])
+                    self.console.print(f"[green]✓ Activated[/] [cyan]{args[0]}[/]")
+            else:
+                self.console.print("[yellow]Usage: /skill [list|activate <name>|deactivate <name>|reload|install <repo_url>] [/yellow]")
+
+        elif cmd == "/tools":
+            from .sec_tools import ALL_SUITE_TOOLS
+
+            builtin = sorted({getattr(t, "name", str(t)) for t in ALL_SUITE_TOOLS})
+            self.console.print(f"[bold]Built-in tools ({len(builtin)} callable):[/]")
+            self.console.print("  " + ", ".join(f"[cyan]{n}[/]" for n in builtin))
+            try:
+                mcp_tools = [t.name for t in self.mcp.get_langchain_tools()]
+            except Exception as exc:
+                mcp_tools = []
+                self.console.print(f"[yellow]MCP discovery error: {exc}[/]")
+            self.console.print(f"[bold]MCP tools discovered ({len(mcp_tools)}):[/]")
+            self.console.print("  " + (", ".join(f"[green]{n}[/]" for n in mcp_tools) if mcp_tools else "[dim](none — enable a server with /mcp enable <name>)[/dim]"))
+            self.console.print("[dim]Note: specialist agents receive scoped subsets; sensitive/network tools are approval- and mode-gated.[/dim]")
+
+        elif cmd == "/hooks":
+            from .hooks import describe_hooks, load_hooks
+
+            entries = describe_hooks(load_hooks(Path.cwd()))
+            if not entries:
+                self.console.print("[dim]No lifecycle hooks configured. Add <home>/hooks.json or .scopeforge/hooks.json "
+                                   "(events: SessionStart, PreToolUse, PostToolUse, Stop).[/dim]")
+            else:
+                self.console.print(f"[bold]Lifecycle hooks ({len(entries)}):[/]")
+                for h in entries:
+                    self.console.print(f"  • [cyan]{h['event']}[/] matcher={h['matcher'] or '*'} · `{h['command'][:70]}` [dim]({h['source']})[/dim]")
+
         elif cmd == "/wiki":
             query = " ".join(args).strip()
             pages = self.wiki.list_pages()
@@ -1233,6 +1302,9 @@ class ScopeForgeCLI:
         table.add_row("/bundle", "Export", "Create secret-scanned portable .tar.gz run archive")
         table.add_row("/compact", "Context", "Compact conversation context to preserve token budget")
         table.add_row("/cost", "Metrics", "Display session token usage and estimated cost")
+        table.add_row("/skill [list|activate|deactivate|reload|install]", "Skills", "Manage agent skills (SKILL.md)")
+        table.add_row("/tools", "Tools", "List callable built-in + discovered MCP tools")
+        table.add_row("/hooks", "Hooks", "List lifecycle hooks from hooks.json (home + workspace)")
         table.add_row("/wiki [query]", "SecWiki", "Search security wiki knowledge base")
         table.add_row("/rag [query]", "LlamaIndex", "Search LlamaIndex cybersecurity RAG store")
 
@@ -1574,12 +1646,28 @@ class ScopeForgeCLI:
             f"[bold green]● {len(skills)} READY[/]",
             f"{len(skills)} custom skills discovered across workspace",
         )
-        # MCP
+        # MCP (honest: enabled ≠ connected; connected = discovery succeeded)
+        _mh = self.mcp.health()
+        _enabled_mcp = [h for h in _mh if h["enabled"]]
+        _mcp_tools_total = sum(h["tools"] or 0 for h in _enabled_mcp)
+        _mcp_errs = [h for h in _enabled_mcp if h["error"]]
+        if _mcp_errs:
+            _mcp_badge = f"[bold yellow]● DEGRADED ({len(_enabled_mcp)} enabled)[/]"
+            _mcp_detail = (
+                f"{_mcp_tools_total} tools discovered · errors: "
+                + "; ".join(f"{h['name']}: {h['error'][:80]}" for h in _mcp_errs)
+            )
+        elif _enabled_mcp:
+            _mcp_badge = f"[bold green]● {len(_enabled_mcp)} CONNECTED[/]"
+            _mcp_detail = f"{len(_enabled_mcp)} enabled · {_mcp_tools_total} tools discovered via stdio"
+        else:
+            _mcp_badge = "[dim]● 0 ENABLED[/]"
+            _mcp_detail = f"{len(_mh)} registered (all disabled; use /mcp enable <name>)"
         table.add_row(
             "Protocols",
             "MCP Bridge",
-            f"[bold green]● {len(mcp_servers)} CONNECTED[/]",
-            f"{len(mcp_servers)} MCP servers active via stdio / SSE",
+            _mcp_badge,
+            _mcp_detail,
         )
         # RAG
         table.add_row(

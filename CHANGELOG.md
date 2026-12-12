@@ -2,6 +2,22 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [0.1.33] — 2026-12-12
+
+### Claude Code Gap Closure: Tier-0 Honesty Fixes + Lifecycle Hooks
+- **MCP honesty (`mcp_bridge.py`, `cli.py`, `tui/`)**: discovery failures are no longer cached for 60s (recorded in `MCPBridge.health()`, retried next call); doctor/status/banner now distinguish *registered* vs *enabled* vs *connected* (discovery-verified tool counts, surfaced errors) instead of counting config rows as "CONNECTED". LLM-path `add_mcp_server` and the mock dev path now refresh discovery immediately and report `tools_discovered` (callable from next turn); TUI `/mcp` already did this and now also refreshes the sidebar MCP tab. Sidebar Skills tab refreshes after installs.
+- **Specialists get the full surface (`agents/graph.py`)**: recon/audit/exploit nodes now receive discovered MCP tools and matched skill instructions (previously supervisor/dev only); subagent resolution merges MCP tools into the role map (custom agents can allowlist `mcp_*` tools by name).
+- **CLI parity (`cli.py`)**: new `/skill` (list/activate/deactivate/reload/install/toggle), `/tools` (callable built-ins + discovered MCP tools), and `/hooks` commands, with completer + help entries.
+- **Lifecycle hooks (`hooks.py`)**: Claude Code-style `SessionStart`/`PreToolUse`/`PostToolUse`/`Stop` hooks from `<home>/hooks.json` + `.scopeforge/hooks.json` (matcher regex, stdin JSON payload, per-hook timeout, `clean_env` execution). `PreToolUse` exit 2 or `{"decision":"block"}` blocks before the middleware pipeline; `PostToolUse` stdout is appended to tool results (e.g. post-edit SAST); `SessionStart` stdout is injected into every node's engagement summary. See `docs/hooks.md`.
+- **Docs**: `docs/claude-code-gap-analysis.md` (ROI-ranked parity backlog with live statuses), `docs/hooks.md`.
+- **Tests**: 7 new offline tests (`tests/test_tier0_hooks.py`) — hook block/output/timeout semantics, bridge no-cache-on-failure + health, orchestrator hook wrapping, SessionStart injection. Full Python suite: 218 passed.
+
+### OpenCode Go Provider Support (`models/presets.py`, `models/factory.py`, `llm_providers/factory.py`)
+- **Canonical adapter presets**: `opencode-go` (OpenAI-compatible chat completions at `https://opencode.ai/zen/go/v1` — GLM/Kimi/DeepSeek/MiMo families) and `opencode-go-anthropic` (Anthropic Messages API at `https://opencode.ai/zen/go` — MiniMax/Qwen families), both Bearer/`x-api-key` via `OPENCODE_API_KEY` credential refs, wired through `build_adapter`.
+- **Session routing header**: adapters gained generic `extra_headers` support; both Go presets send a per-instance `x-opencode-session` header (Zen sticky routing + prompt-cache warmth).
+- **LangChain stack**: `CUSTOM` providers with an `opencode.ai` base now inherit `OPENCODE_API_KEY` and get the session header automatically (previously they hard-fell-back to mock). `/model add … https://opencode.ai/zen/go/v1` works via existing CUSTOM detection.
+- **Tests**: 6 new offline tests (`tests/test_opencode_go.py`) — preset registration, header composition (auth + session), factory routing, base-URL override, and env-key inheritance (no mock fallback).
+
 ## [0.1.31] — 2026-12-12
 
 ### Autonomous Hackbot Planner (`hackbot/`, skill + MCP + agent tools)

@@ -89,6 +89,7 @@ class AnthropicCompatAdapter:
         transport_override: httpx.AsyncBaseTransport | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         retries: int = 2,
+        extra_headers: dict | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.credential = credential
@@ -99,6 +100,7 @@ class AnthropicCompatAdapter:
         self._transport = transport_override
         self.timeout_s = timeout_s
         self.retries = retries
+        self.extra_headers = dict(extra_headers or {})
         self._client: httpx.AsyncClient | None = None
         self.attempts = 0
 
@@ -107,6 +109,7 @@ class AnthropicCompatAdapter:
                    "anthropic-version": ANTHROPIC_VERSION}
         if self.credential is not None:
             headers["x-api-key"] = resolve(self.credential, self.provider_name)
+        headers.update(self.extra_headers)
         return headers
 
     def _client_for(self) -> httpx.AsyncClient:

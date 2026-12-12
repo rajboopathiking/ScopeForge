@@ -112,7 +112,34 @@ ollama run deepseek-r1:latest
 Switch via `/model ollama-llama3` or `/model ollama-deepseek-r1`.
 Ollama communicates via `http://localhost:11434/v1`.
 
-### 4. OpenRouter (Access 100+ Models)
+### 4. OpenCode Go (Subscription Coding Models)
+
+OpenCode Go (opencode.ai Go/Plus subscription) is supported out of the box via two presets — no custom shim needed:
+
+```bash
+export OPENCODE_API_KEY="sk-..."   # from the OpenCode Zen console (opencode.ai/auth)
+```
+
+- **`opencode-go`** — OpenAI-compatible (`https://opencode.ai/zen/go/v1`, Bearer auth) for GLM, Kimi, DeepSeek, MiMo, Hy families (e.g. `kimi-k2.7-code`, `deepseek-v4-pro`, `glm-5.2`).
+- **`opencode-go-anthropic`** — Anthropic Messages API (`https://opencode.ai/zen/go`, `x-api-key`) for MiniMax/Qwen families (e.g. `qwen3.7-max`, `minimax-m3`).
+
+Both presets send an `x-opencode-session` header per adapter instance (Zen uses it for sticky routing + prompt-cache warmth). Full model list: `curl https://opencode.ai/zen/go/v1/models -H "Authorization: Bearer $OPENCODE_API_KEY"`.
+
+Via `.scopeforge/providers.yaml` (LangChain stack; key inherited from `OPENCODE_API_KEY` for `opencode.ai` bases, session header added automatically):
+
+```yaml
+active: opencode-go-kimi
+providers:
+  opencode-go-kimi:
+    name: opencode-go-kimi
+    provider: custom
+    model: kimi-k2.7-code
+    api_base: https://opencode.ai/zen/go/v1
+```
+
+Anthropic-family Go models in the same stack: `provider: anthropic` with `api_base: https://opencode.ai/zen/go` and the Go key as `api_key`.
+
+### 5. OpenRouter (Access 100+ Models)
 
 Set your OpenRouter API key:
 ```bash
