@@ -426,7 +426,12 @@ class HarnessSession:
         self.store.audit(run_id, "context.compact", f"seq={seq} chars={len(summary_text)}")
 
     def restore_session_state(self, run_id: str) -> Dict[str, Any]:
-        """Reconstruct conversation turns, mode, scope, findings, cases, and evidence."""
+        """Reconstruct conversation turns, mode, scope, findings, cases, and evidence.
+
+        Includes ``slice_checkpoint`` (Step 3, observational): the last
+        loop slice-boundary checkpoint from ``run-state.json``, or ``None``
+        for legacy runs created before it existed.
+        """
         run = self.store.get_run(run_id)
         eng = self.store.get_engagement(run_id)
         events = read_jsonl(self.store.run_dir(run_id) / "events.jsonl")
@@ -494,6 +499,7 @@ class HarnessSession:
             "evidence": evidence,
             "total_tokens": total_tokens,
             "estimated_cost": estimated_cost,
+            "slice_checkpoint": run.get("slice_checkpoint") if isinstance(run.get("slice_checkpoint"), dict) else None,
         }
 
     def restore_langchain_messages(self, run_id: str, limit: int = 20) -> List[Any]:

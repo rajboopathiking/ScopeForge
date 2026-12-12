@@ -956,7 +956,7 @@ from ..sec_tools import (
 from ..sec_tools.runtime import SecurityRuntimeContext, get_security_context, use_security_context
 from ..session import HarnessSession
 from ..skills.manager import SkillManager
-from ..store import resolve_home
+from ..store import resolve_home, utcnow
 from ..wiki.store import SecWiki
 from .custom_agent import CustomAgentLoader
 from .state import AgentState
@@ -1052,10 +1052,20 @@ class MultiAgentSecOpsOrchestrator:
         rid = state.get("run_id") or self.session.run_id
         cases_count = 0
         evidence_count = 0
+        checkpoint_line = ""
         if rid:
             try:
                 cases_count = len(self.run_store.list_cases(rid))
                 evidence_count = len(EvidenceVault(self.run_store, rid).list())
+            except Exception:
+                pass
+            try:
+                _cp = self.run_store.get_run(rid).get("slice_checkpoint")
+                if isinstance(_cp, dict) and _cp.get("iteration") is not None:
+                    checkpoint_line = (
+                        f"- Last Slice Checkpoint: iteration {_cp.get('iteration')}/{_cp.get('ceiling')} "
+                        f"({_cp.get('slices_completed')} slices) at {_cp.get('saved_at')}\n"
+                    )
             except Exception:
                 pass
         hook_ctx = getattr(self, "_hook_session_context", "")
@@ -1065,6 +1075,7 @@ class MultiAgentSecOpsOrchestrator:
             f"- ScopeGate Mode: {mode.upper()} (non-live modes enforce zero target egress)\n"
             f"- Authorized Scopes: {', '.join(scopes) if scopes else '(empty — unknown is denied)'}\n"
             f"- Session Budgets: {budgets_info}\n"
+            f"{checkpoint_line}"
             f"- Findings Recorded: {len(findings)}\n"
             f"- External CLI Scanners Available on PATH: {', '.join(scanners) if scanners else '(none — using built-in AST taint & OSV/lockfile engines)'}\n"
             f"- Specialist Agents Available: recon, audit, exploit, report, dev"
@@ -2150,6 +2161,22 @@ class MultiAgentSecOpsOrchestrator:
                         f"Continue the original objective from the observations above; "
                         f"do not restart. Per-turn ceiling: {ceiling}.]"
                     )))
+                    # Minimal slice checkpoint (Step 3): observational only —
+                    # records where the run stopped. No replay/recovery.
+                    _cp_run_id = state.get("run_id") or getattr(self.session, "run_id", None)
+                    if _cp_run_id:
+                        try:
+                            self.run_store.update_run(_cp_run_id, slice_checkpoint={
+                                "schema": 1,
+                                "saved_at": utcnow(),
+                                "iteration": iteration,
+                                "slices_completed": iteration // slice_size,
+                                "slice_size": slice_size,
+                                "ceiling": ceiling,
+                                "executed_tool_calls": sum(tool_call_counts.values()),
+                            })
+                        except Exception:
+                            pass  # checkpoint must never break the turn
                 current_msgs = await self._compact_messages_with_llm(
                     chat_model,
                     current_msgs,
