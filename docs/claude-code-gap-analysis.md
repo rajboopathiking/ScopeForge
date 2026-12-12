@@ -28,7 +28,7 @@ Not Claude features — features ScopeForge advertises but didn't deliver. Fix f
 | 7 | **AskUserQuestion** structured multi-choice tool | Approval modal = approve/deny + scoped rule only | ★★★☆☆ | S | **Implemented in 1.1.0** |
 | 8 | **Skill invocation modes**: isolated-context skills, `allowed-tools` frontmatter | Prompt injection into supervisor only; no restrictions/fork | ★★★☆☆ | S–M | **Implemented in 1.1.0** |
 | 9 | **Artifacts**: interactive HTML session output page | Zip bundle export exists (`exporter.py`); no interactive page | ★★★☆☆ | S–M | Open |
-| 10 | **Fork-context subagents / session fork** | Fresh-context subagents; `/compact` summaries are the only bridge | ★★★☆☆ | S–M | Open |
+| 10 | **Fork-context subagents / session fork** | 1.1.1: `fork_context=full|summary` on invoke_subagent/spawn_subagents inherits parent snapshot (loop-entry stash); summary compacts to 16 to survive the loop's 24-msg window | ★★★☆☆ | S–M | **Implemented in 1.1.1** |
 | 11 | **Plugins/marketplace**: unified bundle (skills+hooks+agents+MCP, namespaced) | Pieces exist separately; no unified manifest | ★★★☆☆ | M | Open (hooks in 0.1.33 are a prerequisite) |
 | 12 | **Dynamic workflows**: scripted multi-agent orchestration + monitor UI | `spawn_subagents` + hackbot `run_loop` primitives; no user scripts/monitor | ★★★☆☆ | L | Open |
 | 13 | **LSP code intelligence** (goto-def, live diagnostics) | AST `trace_code_symbols` + SAST only | ★★★☆☆ | L | Open |

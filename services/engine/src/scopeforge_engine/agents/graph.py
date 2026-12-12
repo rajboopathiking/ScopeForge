@@ -991,6 +991,9 @@ class MultiAgentSecOpsOrchestrator:
         self.hook_entries = load_hooks(Path.cwd())
         self._hook_session_context = ""
         self._hooks_started = False
+        # Fork-context snapshot: refreshed at every agent-loop entry so a
+        # subagent spawned mid-loop can inherit parent messages + findings.
+        self._fork_snapshot: Dict[str, Any] = {"messages": [], "findings": []}
         # AskUserQuestion transport (set by CLI/TUI; None = no user channel).
         self.question_callback = None
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
@@ -1361,8 +1364,16 @@ class MultiAgentSecOpsOrchestrator:
 
     async def _run_subagent_async(self, agent_name: str, task: str, worktree_name: str = "",
                                   system_prompt_override: Optional[str] = None,
-                                  tools_override: Optional[List[Any]] = None) -> str:
-        """Execute a specialized or custom subagent asynchronously and record A2A handover."""
+                                  tools_override: Optional[List[Any]] = None,
+                                  fork_context: str = "none") -> str:
+        """Execute a specialized or custom subagent asynchronously and record A2A handover.
+
+        fork_context: "none" (default, fresh state), "full" (inherit parent
+        messages + findings snapshot), or "summary" (compacted inheritance).
+        """
+        _fork = (fork_context or "none").strip().lower()
+        if _fork not in ("none", "full", "summary"):
+            return f"[ForkError] invalid fork_context {fork_context!r} (want none|full|summary)"
         if worktree_name:
             # Isolated execution: copy the security context with workspace
             # pointed at the worktree (bash cwd + write roots follow), and
@@ -1385,14 +1396,33 @@ class MultiAgentSecOpsOrchestrator:
                         agent_name,
                         task + f"\n\n[Isolated git worktree (your workspace): {_wt} — "
                                "use absolute paths under this directory for all file operations.]",
+                        fork_context=_fork,
                     )
-            return await self._run_subagent_async(agent_name, task)
+            return await self._run_subagent_async(agent_name, task, fork_context=_fork)
         agent_clean, recipient_label, custom_cfg, role_tools, sys_p = self._resolve_subagent_spec(agent_name)
         if system_prompt_override:
             sys_p = system_prompt_override
         if tools_override is not None:
             role_tools = list(tools_override)
         role_tools = self._apply_skill_tool_restrictions(role_tools, task)
+
+        # Fork-context inheritance (live path): parent messages + findings snapshot.
+        _snapshot = getattr(self, "_fork_snapshot", {}) or {}
+        _fork_msgs: List[Any] = []
+        _fork_findings: List[Any] = []
+        if _fork == "full":
+            _fork_msgs = list(_snapshot.get("messages", []) or [])
+            _fork_findings = list(_snapshot.get("findings", []) or [])
+        elif _fork == "summary":
+            _src = list(_snapshot.get("messages", []) or [])
+            try:
+                # Compact to 16 (not 24): the agent loop only reads the last
+                # 24 state messages, so a 24-message fork would push its
+                # header (goal) message out of the window.
+                _fork_msgs = _compact_context(_src, 16)
+            except Exception:
+                _fork_msgs = _src[-12:]
+            _fork_findings = list(_snapshot.get("findings", []) or [])
 
         self.a2a_bus.send(
             sender="Supervisor",
@@ -1419,11 +1449,11 @@ class MultiAgentSecOpsOrchestrator:
         if not is_mock and (custom_cfg is not None or agent_clean in ("recon", "audit", "exploit", "report", "dev")):
             ctx = get_security_context()
             sub_state: AgentState = {
-                "messages": [HumanMessage(content=task)],
+                "messages": _fork_msgs + [HumanMessage(content=task)],
                 "active_agent": agent_clean,
                 "mode": self.get_current_mode(),
                 "scope": sorted(self.pipeline.get_scope_gate().authorized_scopes) if self.pipeline.get_scope_gate() else [],
-                "findings": [],
+                "findings": _fork_findings,
                 "run_id": ctx.run_id if ctx else self.session.run_id,
             }
             sub_res = await self._execute_react_agent_loop(
@@ -1528,11 +1558,13 @@ class MultiAgentSecOpsOrchestrator:
 
     def _run_subagent(self, agent_name: str, task: str, worktree_name: str = "",
                       system_prompt_override: Optional[str] = None,
-                      tools_override: Optional[List[Any]] = None) -> str:
+                      tools_override: Optional[List[Any]] = None,
+                      fork_context: str = "none") -> str:
         """Synchronous bridge to `_run_subagent_async` preserving SecurityRuntimeContext."""
         coro = self._run_subagent_async(agent_name=agent_name, task=task, worktree_name=worktree_name,
                                          system_prompt_override=system_prompt_override,
-                                         tools_override=tools_override)
+                                         tools_override=tools_override,
+                                         fork_context=fork_context)
         try:
             asyncio.get_running_loop()
             import concurrent.futures
@@ -1551,7 +1583,11 @@ class MultiAgentSecOpsOrchestrator:
 
         async def _one(spec: Dict[str, str]) -> Dict[str, Any]:
             _wt = str(spec.get("worktree") or "")
-            _extra = {"worktree_name": _wt} if _wt else {}
+            _extra: Dict[str, Any] = {}
+            if _wt:
+                _extra["worktree_name"] = _wt
+            if spec.get("fork_context"):
+                _extra["fork_context"] = str(spec["fork_context"])
             res = await self._run_subagent_async(spec["agent_name"], spec["task"], **_extra)
             return {"agent_name": spec["agent_name"], "task": spec["task"], "output": res}
 
@@ -1677,8 +1713,11 @@ class MultiAgentSecOpsOrchestrator:
 
     def _get_orchestrator_tools(self) -> List[Any]:
         """Create LangChain tools bound to orchestrator for autonomous multi-agent and harness operations."""
-        def _invoke_subagent_func(agent_name: str, task: str, worktree_name: str = "") -> str:
-            return self._run_subagent(agent_name=agent_name, task=task, worktree_name=worktree_name or "")
+        def _invoke_subagent_func(agent_name: str, task: str, worktree_name: str = "",
+                                  fork_context: str = "none") -> str:
+            return self._run_subagent(agent_name=agent_name, task=task,
+                                       worktree_name=worktree_name or "",
+                                       fork_context=fork_context or "none")
 
         def _run_isolated_skill_func(skill_name: str, task: str) -> str:
             skill = self.skill_mgr.get_skill(skill_name)
@@ -1850,7 +1889,9 @@ class MultiAgentSecOpsOrchestrator:
                 description=(
                     "Delegate a sub-task to a specialized or custom ScopeForge subagent with an isolated context window. "
                     "Built-ins: 'recon', 'audit', 'exploit', 'report', 'dev'. "
-                    "Custom agents: 'CloudSecAgent', 'ApiSecAgent' (and any YAML agent in .scopeforge/agents/)."
+                    "Custom agents: 'CloudSecAgent', 'ApiSecAgent' (and any YAML agent in .scopeforge/agents/). "
+                    "Optional fork_context: 'none' (default fresh), 'full' (inherit parent conversation + findings), "
+                    "'summary' (compacted inheritance). Optional worktree_name for isolated git worktree execution."
                 ),
             ),
             StructuredTool.from_function(
@@ -1858,7 +1899,8 @@ class MultiAgentSecOpsOrchestrator:
                 name="spawn_subagents",
                 description=(
                     "Execute up to 6 independent subagent tasks concurrently via asyncio.gather. "
-                    "Args: tasks_json (JSON array string of {'agent_name': ..., 'task': ...} objects)."
+                    "Args: tasks_json (JSON array string of {'agent_name': ..., 'task': ...} objects; "
+                    "optional per-task 'worktree' and 'fork_context' keys)."
                 ),
             ),
             StructuredTool.from_function(
@@ -2021,6 +2063,13 @@ class MultiAgentSecOpsOrchestrator:
         response_prefix: str = "",
     ) -> Dict[str, Any]:
         """Runs the autonomous ReAct (Reasoning -> Action -> Observation -> Synthesis) agent loop."""
+        try:
+            self._fork_snapshot = {
+                "messages": list(state.get("messages", []) or []),
+                "findings": list(state.get("findings", []) or []),
+            }
+        except Exception:
+            pass
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
         is_mock = self._is_mock_model(chat_model, active_cfg)

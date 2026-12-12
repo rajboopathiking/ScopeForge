@@ -2,6 +2,13 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.1.1] — 2026-12-12
+
+### Fork-Context Subagents (`agents/graph.py`)
+- **`fork_context` on `invoke_subagent` and per-task in `spawn_subagents`**: `none` (default, fresh state as before), `full` (inherit parent messages + findings), or `summary` (compacted inheritance via `_compact_context`, sized to 16 so the header goal survives the agent loop's last-24 window). Invalid values return `[ForkError]` without executing. Composes with `worktree_name` isolation.
+- **Snapshot threading**: every agent-loop entry stashes a shallow copy of `{messages, findings}` on the orchestrator; forked subagents consume that snapshot. Mock/offline deterministic subagent paths ignore fork_context (no live loop).
+- **Tests**: 5 new tests (`tests/test_fork_context.py`) with a fake live model — full inheritance visible to the child, fresh start for `none`, summary compaction (header preserved, fewer messages), invalid-value rejection, tool-schema exposure.
+
 ## [1.1.0] — 2026-12-12
 
 ### Essential Gaps Closed (E1–E7)
