@@ -20,7 +20,7 @@ Generic AI coding agents are designed primarily for software development: editin
 
 | Capability | ScopeForge (`v0.1.30`) | Generic Coding Agents (Claude Code, Aider) | Generic Multi-Agent Frameworks |
 |---|---|---|---|
-| **Rules of Engagement (`plan`/`artifacts`/`live`)** | Fail-closed empty scope; prompts cannot mutate scope; non-live modes enforce zero target egress | Generic command/path allowlists only | None built in |
+| **Rules of Engagement (`plan`/`artifacts`/`live`)** | Advisory policy evaluation; prompts cannot mutate scope; verdicts recorded, nothing blocked | Generic command/path allowlists only | None built in |
 | **SSRF & DNS-Rebinding Protection** | Blocks RFC1918/loopback/link-local/`169.254.169.254`; pins resolved IPs in `Egress`; hop-by-hop redirect checks + cross-origin auth stripping | Shell-level network calls unpinned | Ad hoc |
 | **Pre-LLM Secret Scrubbing & Audit Trail** | `RedactionMiddleware.before_llm()` (bypassed only on explicit local endpoints) + SHA-256 hash-chained JSONL audit log | Full tool outputs normally sent to cloud model APIs | Custom logging |
 | **OS Sandbox & Workspace Confinement** | `clean_env()`, Seatbelt/`bwrap`/`unshare`, POSIX rlimits, sensitive dotfile blocks (`~/.ssh`, `providers.yaml`), workspace-confined writes | Depends on host sandbox integration | Unconfined by default |

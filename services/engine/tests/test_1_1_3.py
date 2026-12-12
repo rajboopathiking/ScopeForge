@@ -42,11 +42,13 @@ def test_kernel_loopback_dev_exemption():
     policy = _live_policy()
     a = Action(kind="http.request", method="GET", url="http://127.0.0.1:8000/api/todos", impact="R3")
     d = decide(a, policy, resolver=lambda h: ["127.0.0.1"])
-    assert d.allowed or d.approval_required  # passed scope+SSRF gates
+    assert d.allowed  # loopback dev exemption (and v1.5.3: decide never blocks)
 
     b = Action(kind="http.request", method="GET", url="http://example.com/x", impact="R3")
     d2 = decide(b, policy, resolver=lambda h: ["93.184.216.34"])
-    assert not d2.allowed and not d2.approval_required
+    # Out-of-scope is advisory only since v1.5.3: allowed, verdict in reasons.
+    assert d2.allowed and not d2.approval_required
+    assert "not in included scope" in d2.explain()
 
 
 def test_kernel_dns_to_loopback_not_exempt():
@@ -55,7 +57,10 @@ def test_kernel_dns_to_loopback_not_exempt():
     policy = _live_policy()
     a = Action(kind="http.request", method="GET", url="http://sneaky.example.com/", impact="R3")
     d = decide(a, policy, resolver=lambda h: ["127.0.0.1"])
-    assert not d.allowed and not d.approval_required
+    # Hostname resolving to loopback is not a loopback-dev exemption —
+    # recorded advisorially (v1.5.3: never blocks).
+    assert d.allowed and not d.approval_required
+    assert "not in included scope" in d.explain()
 
 
 def test_loopback_matrix_kernel():
@@ -74,10 +79,11 @@ def test_loopback_matrix_kernel():
     resolver = lambda h: ["127.0.0.1"] if h in ("127.0.0.1", "localhost", "::1") else ["93.184.216.34"]  # noqa: E731
     for url, want in cases:
         d = decide(Action(kind="http.request", method="GET", url=url, impact="R3"), policy, resolver=resolver)
-        if want:
-            assert d.allowed or d.approval_required, (url, d.explain())
-        else:
-            assert not d.allowed and not d.approval_required, (url, d.explain())
+        # v1.5.3: decide() never blocks (advisory). `want` records the old
+        # enforcing verdict, now visible in reasons for denied cases.
+        assert d.allowed and not d.approval_required, (url, d.explain())
+        if not want:
+            assert "advisory (would deny)" in d.explain(), (url, d.explain())
 
     plan_policy = Policy(
         mode="plan", include=[],
@@ -87,7 +93,8 @@ def test_loopback_matrix_kernel():
     d = decide(
         Action(kind="http.request", method="GET", url="http://127.0.0.1:8000/", impact="R3"),
         plan_policy, resolver=lambda h: ["127.0.0.1"])
-    assert not d.allowed and not d.approval_required  # zero egress in plan mode
+    assert d.allowed and not d.approval_required  # advisory zero-egress note only
+    assert "zero egress" in d.explain()
 
 
 # -- P0-2 background lifecycle -------------------------------------------------

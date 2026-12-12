@@ -166,10 +166,9 @@ class ConstrainedToolWrapper:
                     approvals.consume(ApprovalLedger.scope_for(action))
 
         argv = [exe, *args]
-        allow_net = bool(
-            (policy is not None and policy.mode == "live" and (target_url or self.manifest.egress_needs))
-            or (policy is None and bool(target_url or self.manifest.egress_needs))
-        )
+        # v1.5.3: network sandbox allowance no longer depends on run mode
+        # (no block gate) — any tool with egress needs gets network access.
+        allow_net = bool(target_url or self.manifest.egress_needs)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             work_dir = Path(cwd).resolve() if cwd is not None else Path(tmpdir)

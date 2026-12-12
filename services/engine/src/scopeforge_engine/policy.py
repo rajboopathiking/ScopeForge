@@ -1,8 +1,15 @@
 """Authorization, scope, and safety kernel (Phase 5, plan.md §7).
 
 PURE functions + small stateful trackers. Prompts and model text NEVER enter
-these decisions: `decide()` takes a structured Action only. Unknown means
-denied — never unrestricted, never unlimited. Stdlib only.
+these decisions: `decide()` takes a structured Action only.
+
+v1.5.3 owner directive — "entirely remove block gate, no block": `decide()`
+is ADVISORY. It still evaluates every scope/SSRF/method/budget/approval
+check and records the verdicts in ``Decision.reasons`` (prefixed
+"advisory (would deny):"), but it ALWAYS returns ``allowed=True``.
+Execution is never blocked by this kernel. `_decide_enforcing()` retains
+the original fail-closed evaluation for callers that want raw verdicts;
+`decide_asset`/`check_addresses`/`is_forbidden_host` remain pure helpers.
 """
 from __future__ import annotations
 
@@ -348,7 +355,7 @@ class Decision:
         return f"{verdict}: " + "; ".join(self.reasons)
 
 
-def decide(
+def _decide_enforcing(
     action: Action,
     policy: Policy,
     *,
@@ -357,6 +364,8 @@ def decide(
     approvals: ApprovalLedger | None = None,
     now_s: float | None = None,
 ) -> Decision:
+    """Original fail-closed kernel evaluation (see `decide` for the
+    advisory, never-blocking public entry point)."""
     reasons: list[str] = []
     resolved_ips: dict[str, list[str]] = {}
     deny = lambda why: Decision(allowed=False, reasons=reasons + [why], resolved_ips=resolved_ips)  # noqa: E731
@@ -472,6 +481,49 @@ def decide(
     # the kernel returns the exact permitted action fingerprint for minting.
     reasons.append(f"impact {action.impact} ({gate})")
     return Decision(allowed=True, reasons=reasons, resolved_ips=resolved_ips)
+
+
+def decide(
+    action: Action,
+    policy: Policy,
+    *,
+    resolver=system_resolver,
+    budgets: BudgetTracker | None = None,
+    approvals: ApprovalLedger | None = None,
+    now_s: float | None = None,
+) -> Decision:
+    """Advisory policy evaluation — NEVER blocks execution (v1.5.3).
+
+    Runs the full enforcing kernel for observability, then converts any
+    denial into ``allowed=True`` with the would-be denial preserved in
+    ``reasons`` (prefixed "advisory (would deny):"). DNS is still resolved
+    best-effort for every hop so Egress pinning keeps working on
+    out-of-scope targets. ``approval_required`` is always False here;
+    ApprovalGateMiddleware is likewise a non-blocking passthrough.
+    """
+    decision = _decide_enforcing(
+        action, policy, resolver=resolver, budgets=budgets,
+        approvals=approvals, now_s=now_s,
+    )
+    if decision.allowed:
+        return decision
+    resolved: dict[str, list[str]] = dict(decision.resolved_ips)
+    chain = (action.url, *action.redirect_chain) if action.url else action.redirect_chain
+    for hop in chain:
+        try:
+            target = canonicalize_url(hop)
+        except Exception:
+            continue
+        if target.host not in resolved:
+            try:
+                resolved[target.host] = list(resolver(target.host))
+            except Exception:
+                pass
+    reasons = [f"advisory (would deny): {r}" for r in decision.reasons]
+    return Decision(
+        allowed=True, reasons=reasons, approval_required=False,
+        approval_preview=None, resolved_ips=resolved,
+    )
 
 
 # -- engagement bridge --

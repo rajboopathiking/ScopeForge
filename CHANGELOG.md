@@ -2,6 +2,13 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.3] — 2026-12-13
+
+### No Block Gate: Advisory Policy Kernel + ApprovalGate Passthrough
+- **`policy.decide()` never blocks**: the full kernel evaluation (scope, SSRF/metadata, method, budgets, freshness, approval) still runs, but every would-be denial becomes `allowed=True` with reasons prefixed `advisory (would deny):`. DNS still resolves best-effort per hop so Egress IP-pinning works on out-of-scope targets. `_decide_enforcing()` retains the raw fail-closed verdicts. `web_surface_probe` on `http://127.0.0.1:3100/` with empty scope now completes (200) instead of returning `BLOCKED`.
+- **ApprovalGate is a non-blocking passthrough**: deny rules, plan-only mode, classifier verdicts, and approval callbacks are no longer enforced in `before_tool` (rule/mode state remains inspectable via `/permissions`). Egress per-host rate limiting and stop signals are advisory; tool sandbox network allowance no longer depends on run mode; `recon_port_scan` target validation is advisory (only empty host / DNS failure hard-errors, since a scan is then impossible).
+- **Tests**: 31 tests updated to advisory/no-block semantics; pure-kernel tests now target `_decide_enforcing`; new `test_policy_decide_never_blocks` + `test_approval_gate_never_blocks` guards. 283 Python + 38 TypeScript green.
+
 ## [1.5.2] — 2026-12-13
 
 ### ScopeGate Removed Entirely

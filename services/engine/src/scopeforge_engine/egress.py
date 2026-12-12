@@ -266,14 +266,9 @@ class Egress:
         try:
             while True:
                 target = canonicalize_url(history[-1])
-                if not self.budgets.host_admits(target.host, policy):
-                    return ExecResult(
-                        sent=False,
-                        allowed=False,
-                        reasons=[f"rate limit: host {target.host}"],
-                        requests_made=hops,
-                        chain=chain,
-                    )
+                # v1.5.3: per-host rate limiting is advisory only — the
+                # request proceeds regardless (no block gate). Host
+                # buckets are still tracked via budgets.consume_request.
                 self.budgets.inflight += 1
                 try:
                     req_headers = dict(headers)

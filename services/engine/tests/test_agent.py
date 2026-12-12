@@ -67,7 +67,7 @@ async def test_designer_turn_validates_and_records(tmp_path):
     assert events and events[-1]["method"] == "agent.turn"
 
 
-async def test_research_proposal_dry_run_denies_in_artifacts(tmp_path):
+async def test_research_proposal_dry_run_advisory_in_artifacts(tmp_path):
     store, rid = make_store(tmp_path)
     proposal = {"next_action": "fetch target", "tool": "http.request",
                 "bounded_args": {"method": "GET", "url": "https://authorized.example/x"},
@@ -78,7 +78,8 @@ async def test_research_proposal_dry_run_denies_in_artifacts(tmp_path):
                                      model="mock-turn")
     finally:
         await provider.close()
-    assert result["decision"]["allowed"] is False
+    # v1.5.3: decision is advisory — allowed, zero-egress verdict in reasons.
+    assert result["decision"]["allowed"] is True
     assert "zero egress" in " ".join(result["decision"]["reasons"])
 
 

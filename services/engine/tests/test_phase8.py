@@ -68,7 +68,7 @@ def test_tool_wrapper_no_shell_and_allowlist(tmp_path):
     assert "pwned" not in result2.stderr
 
 
-def test_tool_egress_denied_without_capability():
+def test_tool_egress_advisory_without_capability():
     policy = Policy.load({
         "mode": "live", "policy_source": "test",
         "include": [{"host": "authorized.example"}],
@@ -77,9 +77,9 @@ def test_tool_egress_denied_without_capability():
     manifest = ToolManifest(name="curler", description="x", executable=sys.executable,
                             allowed_args=("-c",), risk_class="R3")
     wrapper = ConstrainedToolWrapper(manifest)
-    # Tool tries to contact evil.example — not in policy include
-    with pytest.raises(PermissionError, match="tool egress denied"):
-        wrapper.execute(["-c", "print('hi')"], policy=policy, target_url="https://evil.example/x")
+    # v1.5.3: out-of-policy target is advisory — the tool still executes.
+    res = wrapper.execute(["-c", "print('hi')"], policy=policy, target_url="https://evil.example/x")
+    assert res.exit_code == 0 and "hi" in res.stdout
 
 
 def test_nuclei_manifest_is_constrained_exemplar():

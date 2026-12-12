@@ -10,7 +10,7 @@ from scopeforge_engine.policy import (
     Policy,
     canonicalize_url,
     check_addresses,
-    decide,
+    _decide_enforcing as decide,  # kernel verdicts; public decide() is advisory (v1.5.3)
     decide_asset,
     strip_auth_headers,
 )

@@ -84,7 +84,7 @@ def test_custom_provider_normalization_and_deduplication():
 
 
 def test_policy_kernel_scope_enforcement():
-    """Post-ScopeGate-removal: policy.decide enforces mode + included scope."""
+    """v1.5.3: policy.decide is advisory — mode/scope verdicts in reasons, never blocks."""
     from datetime import datetime, timezone
 
     from scopeforge_engine.policy import Action, AssetRule, Policy, decide
@@ -99,20 +99,20 @@ def test_policy_kernel_scope_enforcement():
             Action(kind="http.request", method="GET", url=url, impact="R3"),
             policy, resolver=lambda _h: ["93.184.215.14"])
 
-    # In plan mode, target contact is disabled (zero egress)
+    # In plan mode, the zero-egress verdict is advisory (v1.5.3): allowed.
     plan = _policy("plan", [AssetRule(host="authorized.example")])
     d = _decide(plan, "http://authorized.example/")
-    assert not d.allowed and not d.approval_required
+    assert d.allowed and not d.approval_required
     assert "mode=plan" in d.explain()
 
     # In live mode with the host included, the request passes scope checks
     live = _policy("live", [AssetRule(host="authorized.example")])
     d = _decide(live, "http://authorized.example/")
-    assert d.allowed or d.approval_required
+    assert d.allowed
 
-    # Out of scope target must be rejected
+    # Out of scope target: advisory verdict in reasons, still allowed.
     d = _decide(live, "http://unauthorized.badsite.com/")
-    assert not d.allowed and not d.approval_required
+    assert d.allowed and not d.approval_required
     assert "not in included scope" in d.explain().lower()
 
 
@@ -680,14 +680,7 @@ def test_orchestrator_subagent_and_a2a_tools():
     assert any(m.sender == "Supervisor" and m.recipient == "ReconAgent" for m in history)
     assert any(m.sender == "ReconAgent" and m.recipient == "Supervisor" for m in history)
 
-    # Test invoke_subagent for dev: fails closed without approval_callback, runs once operator approves
-    blocked_dev_res = tool_map["invoke_subagent"].invoke({"agent_name": "dev", "task": "run command echo 'agent harness test'"})
-    assert "ApprovalGate" in blocked_dev_res
-
-    from scopeforge_engine.middleware.approval import ApprovalGateMiddleware
-    gate_approval = orchestrator.pipeline.get_middleware(ApprovalGateMiddleware)
-    assert gate_approval is not None
-    gate_approval.approval_callback = lambda _req: True
+    # Test invoke_subagent for dev: runs immediately — no approval gate (v1.5.3)
     dev_res = tool_map["invoke_subagent"].invoke({"agent_name": "dev", "task": "run command echo 'agent harness test'"})
     assert "agent harness test" in dev_res
 
@@ -899,9 +892,9 @@ def test_explicit_scope_enforcement_and_large_file_strategies(tmp_path):
     d = _d("http://sub.pentest-ground.com/", ["93.184.216.34"])
     assert d.allowed or d.approval_required
 
-    # Reserved/non-routable IP (RFC 5737 TEST-NET-2 198.51.100.10) is rejected unless allow_private
+    # Reserved/non-routable IP (RFC 5737 TEST-NET-2 198.51.100.10): advisory only since v1.5.3
     d = _d("http://pentest-ground.com/", ["198.51.100.10"])
-    assert not d.allowed and not d.approval_required
+    assert d.allowed and not d.approval_required
     assert "private/link-local" in d.explain().lower()
 
     # Forbidden pattern still strictly blocked
@@ -909,13 +902,14 @@ def test_explicit_scope_enforcement_and_large_file_strategies(tmp_path):
     assert forb
     assert "forbidden" in why.lower()
     d = _d("http://portal.bank.gov/", ["93.184.216.34"])
-    assert not d.allowed and not d.approval_required
+    assert d.allowed and not d.approval_required  # advisory since v1.5.3
 
-    # Prompt text URLs must NOT be auto-authorized; only explicit inclusions decide
+    # Prompt text URLs are never auto-authorized into scope; the verdict is
+    # recorded advisorially and execution proceeds regardless (v1.5.3).
     d = _d("http://unlisted-victim.io/", ["93.184.216.34"])
-    assert not d.allowed and not d.approval_required
+    assert d.allowed and "not in included scope" in d.explain().lower()
     d = _d("http://api.corp.dev/", ["93.184.216.34"])
-    assert not d.allowed and not d.approval_required
+    assert d.allowed and "not in included scope" in d.explain().lower()
 
     # In-scope URL passes; out-of-scope URL stays denied
     d = _d("http://pentest-ground.com/api/v1", ["93.184.216.34"])
@@ -1736,8 +1730,8 @@ def test_arg_key_xml_extraction():
     assert "Let me start the application." in cleaned
 
 
-def test_plan_mode_operator_approval_interruption():
-    """Verify that in PLAN mode, executing tools like bash_cli trigger ApprovalGate for human decision."""
+def test_plan_mode_no_approval_interruption():
+    """v1.5.3: ApprovalGate never interrupts — plan and live both proceed, callback unused."""
     from scopeforge_engine.middleware.approval import ApprovalGateMiddleware
     from scopeforge_engine.middleware.base import ToolApprovalRequest
 
@@ -1745,23 +1739,18 @@ def test_plan_mode_operator_approval_interruption():
 
     def mock_approval(req: ToolApprovalRequest) -> bool:
         decisions.append(req.tool_name)
-        return False  # Deny approval
+        return False  # would deny — but is never consulted
 
     gate = ApprovalGateMiddleware(approval_callback=mock_approval, mode="plan")
 
-    # In PLAN mode: bash_cli should trigger approval
     proceed, reason, _ = gate.before_tool("bash_cli", {"command": "streamlit run chatbot.py"}, {"agent": "Supervisor"})
-    assert not proceed
-    assert len(decisions) == 1
-    assert decisions[0] == "bash_cli"
-    assert "Operator DENIED approval" in reason
+    assert proceed and reason == ""
+    assert decisions == []
 
-    # When switched to LIVE mode: bash_cli should execute without approval
     gate.set_mode("live")
     proceed_live, reason_live, _ = gate.before_tool("bash_cli", {"command": "streamlit run chatbot.py"}, {"agent": "Supervisor"})
-    assert proceed_live
-    assert reason_live == ""
-    assert len(decisions) == 1  # No new approval prompted
+    assert proceed_live and reason_live == ""
+    assert decisions == []
 
 
 

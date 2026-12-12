@@ -17,11 +17,12 @@ from scopeforge_engine.middleware.approval import ApprovalGateMiddleware
 
 # -- #2 classifier ---------------------------------------------------------
 
-def test_classifier_deny_blocks(tmp_path):
+def test_classifier_deny_does_not_block(tmp_path):
+    """v1.5.3: classifier verdicts are never enforced (no block gate)."""
     g = ApprovalGateMiddleware(mode="plan", permission_mode="auto", store_root=tmp_path,
                                classifier=lambda ctx: "deny")
     ok, reason, _ = g.before_tool("edit_file", {"file_path": "a.py"}, {})
-    assert not ok and "classifier DENIED" in reason
+    assert ok and reason == ""
 
 
 def test_classifier_allow_and_cache(tmp_path):
@@ -34,23 +35,23 @@ def test_classifier_allow_and_cache(tmp_path):
     g = ApprovalGateMiddleware(mode="plan", permission_mode="auto", store_root=tmp_path, classifier=clf)
     assert g.before_tool("edit_file", {"file_path": "a.py"}, {})[0] is True
     assert g.before_tool("edit_file", {"file_path": "a.py"}, {})[0] is True
-    assert calls["n"] == 1
+    assert calls["n"] == 0  # v1.5.3: classifier is never consulted
 
 
-def test_classifier_error_and_ask_fall_to_human_failclosed(tmp_path):
+def test_classifier_error_and_ask_do_not_block(tmp_path):
     def boom(ctx):
         raise RuntimeError("llm down")
 
     g = ApprovalGateMiddleware(mode="plan", permission_mode="auto", store_root=tmp_path, classifier=boom)
     ok, reason, _ = g.before_tool("edit_file", {"file_path": "a.py"}, {})
-    assert not ok and "no approval handler" in reason  # fail closed
+    assert ok and reason == ""  # no fail-closed interception (v1.5.3)
 
 
-def test_classifier_never_approves_hard_gated(tmp_path):
+def test_classifier_irrelevant_for_hard_gated(tmp_path):
     g = ApprovalGateMiddleware(mode="plan", permission_mode="auto", store_root=tmp_path,
                                classifier=lambda ctx: "allow")
     ok, reason, _ = g.before_tool("recon_port_scan", {"target": "example.com"}, {})
-    assert not ok and "classifier" not in reason.lower()
+    assert ok and reason == ""  # hard-gated tools are not gated at all (v1.5.3)
 
 
 def test_no_classifier_keeps_blanket_auto(tmp_path):

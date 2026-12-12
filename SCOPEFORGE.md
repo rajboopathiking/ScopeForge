@@ -13,7 +13,7 @@ It combines an interactive CLI & reactive Textual terminal interface (TUI) with 
   - `ExploitAgent`: Falsifiable verification & PoC runner (`falsifiable_poc_runner`, `evidence_recorder`).
   - `ReportAgent`: Synthesizes findings with CVSS v3.1 scores and prioritized remediation.
 - **Middleware Pipeline**: `services/engine/src/scopeforge_engine/middleware/`
-  - Policy-kernel RoE enforcement (`PLAN`, `ARTIFACTS`, `LIVE`).
+  - Policy-kernel RoE evaluation, advisory/non-blocking (`PLAN`, `ARTIFACTS`, `LIVE`).
   - Tamper-evident SHA-256 audit ledger (`.scopeforge/audit.jsonl`).
   - Sensitive credential & token redaction.
 - **Skills**: Modular `SKILL.md` playbooks located in `skills/` or `.scopeforge/skills/`.

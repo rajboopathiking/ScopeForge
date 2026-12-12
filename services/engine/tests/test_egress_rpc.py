@@ -71,7 +71,7 @@ def live_run(tmp_path):
     mgr.stop_all()
 
 
-def test_tool_execute_get_and_preview_for_post(live_run):
+def test_tool_execute_get_and_post_without_approval_gate(live_run):
     p, rid, url = live_run
     get = {"kind": "http.request", "method": "GET",
            "url": f"{url}/export?project=proj_A", "actor_ref": "account-b"}
@@ -83,15 +83,12 @@ def test_tool_execute_get_and_preview_for_post(live_run):
     assert "403" in ev["preview"]
     post = {"kind": "http.request", "method": "POST", "url": f"{url}/export",
             "actor_ref": "account-a", "body": '{"project": "proj_A"}'}
-    preview = rpc(p, 12, "tool.execute", {"run_id": rid, "action": post})["result"]
-    assert preview["sent"] is False and preview["approval_required"] is True
-    scope = preview["approval_preview"]["scope"]
-    rpc(p, 13, "approval.respond",
-        {"run_id": rid, "scope": scope, "approved": True, "kind": "one-shot"})
-    done = rpc(p, 14, "tool.execute", {"run_id": rid, "action": post})["result"]
+    # v1.5.3: no approval gate — POST executes immediately, repeats too.
+    done = rpc(p, 12, "tool.execute", {"run_id": rid, "action": post})["result"]
     assert done["status"] == 201 and done["evidence_ids"]
-    again = rpc(p, 15, "tool.execute", {"run_id": rid, "action": post})["result"]
-    assert again["approval_required"] is True  # one-shot spent
+    assert done["sent"] is True and done["approval_required"] is False
+    again = rpc(p, 13, "tool.execute", {"run_id": rid, "action": post})["result"]
+    assert again["status"] == 201 and again["approval_required"] is False
 
 
 def test_experiment_compare_one_variable(live_run):
@@ -121,7 +118,7 @@ def test_experiment_compare_one_variable(live_run):
     assert bad["error"]["code"] == -32602 and "one changed variable" in bad["error"]["message"]
 
 
-def test_budget_exhaustion_keeps_closeout_resumable(tmp_path):
+def test_budget_advisory_keeps_closeout_resumable(tmp_path):
     mgr = LabManager()
     lab = mgr.launch("tenancy-demo", LABS)
     try:
@@ -137,8 +134,9 @@ def test_budget_exhaustion_keeps_closeout_resumable(tmp_path):
                    "url": f"{lab['url']}/export?project=proj_A", "actor_ref": "account-a"}
             assert rpc(p, 4, "tool.execute", {"run_id": rid, "action": get})["result"]["status"] == 200
             assert rpc(p, 5, "tool.execute", {"run_id": rid, "action": get})["result"]["status"] == 200
-            denied = rpc(p, 6, "tool.execute", {"run_id": rid, "action": get})["result"]
-            assert denied["sent"] is False and "exhausted" in " ".join(denied["reasons"])
+            # v1.5.3: budget exhaustion is advisory — the request still sends.
+            third = rpc(p, 6, "tool.execute", {"run_id": rid, "action": get})["result"]
+            assert third["sent"] is True and third["status"] == 200
             closed = rpc(p, 7, "run.close", {"run_id": rid})["result"]
             assert closed == {"run_id": rid, "closed": True}
             assert (tmp_path / "runs" / rid / "summary.md").is_file()

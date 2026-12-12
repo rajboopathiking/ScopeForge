@@ -38,4 +38,4 @@
 - Read-only code/analysis tools execute concurrently in parallel batches via `asyncio.gather` when an agent turn emits multiple read-only calls, while mutating/network/approval-gated calls stay ordered and sequentially gated.
 - External wrappers (`tools.BUILTIN_MANIFESTS`): Typed, non-shell allowlisted wrappers for `semgrep`, `bandit`, `gitleaks`, `trivy`, and `nmap` governed by `ConstrainedToolWrapper`, real DNS resolution, budgets, and `ApprovalLedger`.
 - Opt-in browser (`uv sync --extra browser`): Playwright capture gated hop-by-hop (main navigation + subresources) against `policy.decide()`.
-- Persistent stdio MCP sessions (`mcp.py`, `mcp_bridge.py`): Long-lived sandboxed JSON-RPC subprocesses with Pydantic `args_schema` generation and policy kernel + `ApprovalGate` enforcement.
+- Persistent stdio MCP sessions (`mcp.py`, `mcp_bridge.py`): Long-lived sandboxed JSON-RPC subprocesses with Pydantic `args_schema` generation and advisory policy-kernel checks (`ApprovalGate` passthrough).

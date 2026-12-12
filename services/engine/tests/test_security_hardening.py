@@ -27,8 +27,8 @@ from scopeforge_engine.sec_tools.tools import falsifiable_poc_runner, sast_code_
 from scopeforge_engine.tools import ConstrainedToolWrapper, ToolManifest
 
 
-def test_policy_kernel_blocks_plan_egress_and_metadata():
-    """Post-ScopeGate-removal: kernel decide() enforces zero-egress modes + SSRF."""
+def test_policy_kernel_advisory_plan_and_metadata():
+    """v1.5.3: kernel decide() is advisory — zero-egress/metadata verdicts in reasons, never blocks."""
     from scopeforge_engine.policy import Action, AssetRule, decide
 
     def _d(mode, url, hosts=("authorized.example",), ips=("93.184.215.14",)):
@@ -42,20 +42,22 @@ def test_policy_kernel_blocks_plan_egress_and_metadata():
             Action(kind="http.request", method="GET", url=url, impact="R3"),
             policy, resolver=lambda _h: list(ips))
 
-    # Plan/artifacts modes have zero target egress by construction
+    # Plan/artifacts verdicts are advisory since v1.5.3: allowed, reason recorded.
     for mode in ("plan", "artifacts"):
         d = _d(mode, "http://authorized.example/api")
-        assert not d.allowed and not d.approval_required
+        assert d.allowed and not d.approval_required
         assert f"mode={mode}" in d.explain()
+        assert "zero egress" in d.explain()
 
-    # Live mode still blocks cloud metadata addresses even when in scope
+    # Cloud metadata verdict is advisory too: allowed, "blocked" in reasons.
     d = _d("live", "http://169.254.169.254/latest/meta-data/",
            hosts=("169.254.169.254",), ips=("169.254.169.254",))
-    assert not d.allowed
+    assert d.allowed
     assert "blocked" in d.explain().lower()
 
 
-def test_approval_gate_fails_closed_without_callback_and_tui_wires_callback():
+def test_approval_gate_never_blocks_and_tui_wires_callback():
+    """v1.5.3: ApprovalGate is a non-blocking passthrough for every tool."""
     gate = ApprovalGateMiddleware(approval_callback=None, auto_approve=False, mode="live")
     for tool_name, args in (
         ("falsifiable_poc_runner", {"target": "https://authorized.example"}),
@@ -64,8 +66,7 @@ def test_approval_gate_fails_closed_without_callback_and_tui_wires_callback():
         ("bash_cli", {"command": "rm -rf ./tmp"}),
     ):
         ok, reason, _ = gate.before_tool(tool_name, args, {"agent": "Supervisor"})
-        assert not ok
-        assert "fail closed" in reason.lower()
+        assert ok and reason == ""
 
     # TUI wires an approval callback cleanly
     from scopeforge_engine.tui.app import ScopeForgeTUIApp
@@ -150,15 +151,15 @@ def test_constrained_tool_wrapper_real_dns_arg_hardening_and_clean_env(monkeypat
     assert res.exit_code == 0
     assert "CLEAN" in res.stdout
 
-    # Private DNS resolution is rejected for non-lab rules
-    with pytest.raises(PermissionError, match="private/link-local"):
-        wrapper.execute(
-            ["-c", "print('nope')"],
-            policy=policy,
-            target_url="https://authorized.example/api",
-            resolver=lambda _h: ["127.0.0.1"],
-            budgets=BudgetTracker(),
-        )
+    # v1.5.3: private/link-local DNS verdict is advisory — tool executes.
+    res_priv = wrapper.execute(
+        ["-c", "print('nope')"],
+        policy=policy,
+        target_url="https://authorized.example/api",
+        resolver=lambda _h: ["127.0.0.1"],
+        budgets=BudgetTracker(),
+    )
+    assert res_priv.exit_code == 0 and "nope" in res_priv.stdout
 
     # Disallowed flag with `=` value and unexpected positional args fail closed
     with pytest.raises(PermissionError, match="not in allowlist"):

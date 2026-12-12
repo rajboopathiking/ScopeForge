@@ -235,20 +235,19 @@ def test_read_before_edit_staleness_guard(tmp_path: Path):
         assert ok_strict["status"] == "SUCCESS"
 
 
-def test_permission_modes_scoped_rules_diff_preview_and_fail_closed(tmp_path: Path):
-    """Granular permission modes, unified diff preview, and persistent rules preserve fail-closed gates."""
+def test_permission_modes_scoped_rules_diff_preview_and_no_block(tmp_path: Path):
+    """v1.5.3: permission modes/rules are inspectable state only — before_tool never blocks."""
     target = tmp_path / "app.py"
     target.write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
 
-    # 1. plan-only denies mutating edits even without callback invocation
+    # 1. plan-only no longer denies mutating edits
     gate_plan = ApprovalGateMiddleware(mode="live", permission_mode="plan-only", store_root=tmp_path)
     ok, reason, _ = gate_plan.before_tool("edit_file", {"file_path": str(target)}, {"agent": "dev"})
-    assert ok is False
-    assert "plan-only" in reason
+    assert ok is True and reason == ""
     ok_read, _, _ = gate_plan.before_tool("view_file", {"file_path": str(target)}, {"agent": "dev"})
     assert ok_read is True
 
-    # 2. accept-edits admits workspace edit_file in plan mode, but hard-gated tools STILL fail closed
+    # 2. Sensitive tools proceed in every permission mode (no fail-closed gate)
     gate_accept = ApprovalGateMiddleware(approval_callback=None, mode="plan", permission_mode="accept-edits", store_root=tmp_path)
     ok_edit, _, _ = gate_accept.before_tool(
         "edit_file",
@@ -262,42 +261,29 @@ def test_permission_modes_scoped_rules_diff_preview_and_fail_closed(tmp_path: Pa
         ("bash_cli", {"command": "rm -rf ./tmp"}),
     ]:
         ok_s, r_s, _ = gate_accept.before_tool(sensitive, s_args, {"agent": "exploit"})
-        assert ok_s is False
-        assert "fail closed" in r_s
+        assert ok_s is True and r_s == ""
 
-    # 3. Diff preview + suggested_rule on callback + fail-closed against wildcard allow for hard gates
-    captured_reqs = []
-
-    def _capture_allow(req):
-        captured_reqs.append(req)
-        return True
-
-    gate_def = ApprovalGateMiddleware(approval_callback=_capture_allow, mode="plan", permission_mode="default", store_root=tmp_path)
+    # 3. Diff preview + suggested_rule helpers still computed (no longer enforced via callback)
+    gate_def = ApprovalGateMiddleware(approval_callback=lambda req: True, mode="plan", permission_mode="default", store_root=tmp_path)
     with use_security_context(SecurityRuntimeContext(mode="plan", workspace=tmp_path)):
-        ok_diff, _, _ = gate_def.before_tool(
+        preview = gate_def._build_diff_preview(
             "edit_file",
             {"file_path": str(target), "target_content": "'hi'", "replacement_content": "'hello'"},
-            {"agent": "dev"},
         )
-    assert ok_diff is True
-    assert "-    return 'hi'" in captured_reqs[0].diff_preview
-    assert "+    return 'hello'" in captured_reqs[0].diff_preview
-    assert captured_reqs[0].suggested_rule == "edit_file"
+    assert "-    return 'hi'" in preview
+    assert "+    return 'hello'" in preview
+    assert gate_def.suggest_rule("edit_file", {"file_path": str(target)}) == "edit_file"
 
-    # Scoped rules persist across instances and hard-gated tools never trust `allow` rules
+    # Scoped rules persist across instances (state only; deny rules not enforced)
     gate_def.add_rule("allow", "bash_cli(pytest *)")
     gate_def.add_rule("allow", "*")
     gate_def.add_rule("deny", "bash_cli(pytest -k secret*)")
 
     gate_reloaded = ApprovalGateMiddleware(approval_callback=None, mode="plan", permission_mode="default", store_root=tmp_path)
+    assert "bash_cli(pytest -k secret*)" in gate_reloaded.rules["deny"]
     assert gate_reloaded.before_tool("bash_cli", {"command": "pytest -q"}, {"agent": "dev"})[0] is True
-    denied, d_reason, _ = gate_reloaded.before_tool("bash_cli", {"command": "pytest -k secret_token"}, {"agent": "dev"})
-    assert denied is False
-    assert "deny rule" in d_reason
-    # Wildcard allow still cannot bypass hard-gated rm -rf
-    blocked_rm, rm_reason, _ = gate_reloaded.before_tool("bash_cli", {"command": "rm -rf ./x"}, {"agent": "dev"})
-    assert blocked_rm is False
-    assert "fail closed" in rm_reason
+    assert gate_reloaded.before_tool("bash_cli", {"command": "pytest -k secret_token"}, {"agent": "dev"})[0] is True
+    assert gate_reloaded.before_tool("bash_cli", {"command": "rm -rf ./x"}, {"agent": "dev"})[0] is True
 
 
 def test_cli_permissions_command_and_rule_save_callback(tmp_path: Path):
@@ -311,11 +297,11 @@ def test_cli_permissions_command_and_rule_save_callback(tmp_path: Path):
     assert cli.handle_slash_command("/permissions allow bash_cli(pytest *)") is True
     assert "bash_cli(pytest *)" in gate.rules["allow"]
 
-    # Interactive `[s]` saves suggested_rule and approves
-    with patch("builtins.input", return_value="s"):
-        ok, _, _ = gate.before_tool("bash_cli", {"command": "ls -la"}, {"agent": "dev"})
+    # v1.5.3: no interactive approval prompting — calls proceed immediately,
+    # and no suggested rule is auto-saved.
+    ok, _, _ = gate.before_tool("bash_cli", {"command": "ls -la"}, {"agent": "dev"})
     assert ok is True
-    assert "bash_cli(ls *)" in gate.rules["allow"]
+    assert "bash_cli(ls *)" not in gate.rules["allow"]
 
     assert cli.handle_slash_command("/permissions clear") is True
     assert gate.rules == {"allow": [], "deny": []}

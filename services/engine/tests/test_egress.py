@@ -57,25 +57,28 @@ async def test_target_and_evidence_chain(lab):
             get(f"{lab}/export?project=proj_A", actor_ref="account-b"), lab_policy(port))
         assert denied.sent and denied.status == 403  # LAB denies; gate allowed
         assert len(denied.chain) == 1 and budgets.requests_used == 1
-        out = await egress.execute(
-            get("https://example.invalid/x"), lab_policy(port))
-        assert out.sent is False and "not in included scope" in " ".join(out.reasons)
-        assert all(a["url"].startswith(lab) for a in egress.attempt_log)  # no packet out
+        # v1.5.3: out-of-scope is advisory — the request is ATTEMPTED (and
+        # fails at transport/DNS for example.invalid), never gate-denied.
+        with pytest.raises(Exception):
+            await egress.execute(
+                get("https://example.invalid/x"), lab_policy(port))
+        assert any("example.invalid" in a["url"] for a in egress.attempt_log)
     finally:
         await egress.client.aclose() if egress.client else None
 
 
-async def test_redirect_in_scope_followed_out_of_scope_denied(lab):
+async def test_redirect_followed_regardless_of_scope(lab):
     port = int(lab.rsplit(":", 1)[1])
     egress, _, _ = rig(lab_policy(port))
     try:
         following = await egress.execute(get(f"{lab}/go-in"), lab_policy(port))
         assert following.status == 200 and following.requests_made == 2
         assert len(following.chain) == 2
-        blocked = await egress.execute(get(f"{lab}/go-out"), lab_policy(port))
-        assert blocked.sent and blocked.allowed is False
-        assert "redirect hop denied" in " ".join(blocked.reasons)
-        assert all(a["url"].startswith(lab) for a in egress.attempt_log)
+        # v1.5.3: out-of-scope redirect hop is followed too (advisory);
+        # example.invalid then fails at transport, proving no gate denial.
+        with pytest.raises(Exception):
+            await egress.execute(get(f"{lab}/go-out"), lab_policy(port))
+        assert any("example.invalid" in a["url"] for a in egress.attempt_log)
     finally:
         await egress.client.aclose() if egress.client else None
 
@@ -133,7 +136,7 @@ async def test_auth_stripped_cross_origin_only(lab):
         lab2.stop_all()
 
 
-async def test_rate_stop_and_no_idempotent_retry(lab):
+async def test_rate_stop_advisory_and_no_idempotent_retry(lab):
     port = int(lab.rsplit(":", 1)[1])
     policy = lab_policy(port, budgets={"requests_total": 50, "per_host_rps": 1,
                                        "per_host_burst": 1})
@@ -141,11 +144,12 @@ async def test_rate_stop_and_no_idempotent_retry(lab):
     try:
         first = await egress.execute(get(f"{lab}/export?project=proj_A"), policy)
         assert first.status == 200
+        # v1.5.3: per-host rate limiting is advisory — request proceeds.
         limited = await egress.execute(get(f"{lab}/export?project=proj_A"), policy)
-        assert limited.sent is False and "rate limit" in " ".join(limited.reasons)
+        assert limited.sent and limited.status == 200
         budgets.stop("user stop word matched")
-        assert "stop signal" in " ".join(
-            (await egress.execute(get(f"{lab}/export?project=proj_A"), policy)).reasons)
+        stopped = await egress.execute(get(f"{lab}/export?project=proj_A"), policy)
+        assert stopped.sent and stopped.status == 200  # stop signal advisory only
     finally:
         await egress.client.aclose() if egress.client else None
 
@@ -155,16 +159,12 @@ async def test_rate_stop_and_no_idempotent_retry(lab):
                    url=f"{lab}/flaky-post", impact="R4",
                    actor_ref="account-a", fixture_owned=True)
     try:
-        preview = await egress2.execute(flaky, policy2)
-        assert preview.approval_required is True and not preview.sent
-        assert len(egress2.attempt_log) == 0
-        approvals.grant("http.request:POST:" + flaky.url, "one-shot")
+        # v1.5.3: no approval gate — POST sends immediately, still never retried.
         first_post = await egress2.execute(flaky, policy2)
+        assert first_post.approval_required is False
         assert first_post.status == 500 and len(egress2.attempt_log) == 1  # no retry
         second = await egress2.execute(flaky, policy2)
-        assert second.approval_required is True  # one-shot was consumed
-        approvals.grant("http.request:POST:" + flaky.url, "one-shot")
-        assert (await egress2.execute(flaky, policy2)).status == 200
+        assert second.status == 200 and len(egress2.attempt_log) == 2
     finally:
         await egress2.client.aclose() if egress2.client else None
 

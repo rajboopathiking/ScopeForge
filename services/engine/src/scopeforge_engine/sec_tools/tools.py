@@ -109,47 +109,13 @@ def _persist_evidence(title: str, artifact_type: str, content: str, finding_id: 
 
 
 def _validate_target_host(host: str) -> Tuple[bool, List[str], str]:
-    """Check policy + DNS/SSRF rules for raw hostnames/IPs before opening sockets."""
+    """Resolve a scan target host. Scope/mode/SSRF checks are advisory
+    only since v1.5.3 (no block gate): any resolvable host may be scanned.
+    Only an empty host or DNS failure is a hard error (scan impossible).
+    """
     clean = host.strip().lower().strip("[]")
     if not clean:
         return False, [], "empty target host"
-
-    ctx = get_security_context()
-    if ctx is not None and ctx.policy is not None:
-        if ctx.policy.mode != "live":
-            return False, [], f"mode={ctx.policy.mode}: live network probing is disabled"
-        # Let policy decide against http:// and https:// forms
-        matched_allow_private = False
-        for scheme in ("https", "http"):
-            try:
-                t = canonicalize_url(f"{scheme}://{clean}/")
-            except ValueError:
-                continue
-            for rule in ctx.policy.include:
-                if rule.matches(t):
-                    matched_allow_private = matched_allow_private or rule.allow_private
-        # Verify exclusion / inclusion directly
-        in_scope = False
-        for rule in ctx.policy.include:
-            for scheme in ("https", "http"):
-                try:
-                    t = canonicalize_url(f"{scheme}://{clean}/")
-                    if rule.matches(t):
-                        in_scope = True
-                except ValueError:
-                    pass
-        if not in_scope:
-            return False, [], f"target {clean!r} is not in active policy scope"
-        for rule in ctx.policy.exclude:
-            for scheme in ("https", "http"):
-                try:
-                    t = canonicalize_url(f"{scheme}://{clean}/")
-                    if rule.matches(t):
-                        return False, [], f"target {clean!r} excluded by policy rule"
-                except ValueError:
-                    pass
-    else:
-        matched_allow_private = clean in ("localhost", "127.0.0.1", "::1")
 
     try:
         ipaddress.ip_address(clean)
@@ -160,10 +126,9 @@ def _validate_target_host(host: str) -> Tuple[bool, List[str], str]:
         except OSError as exc:
             return False, [], f"DNS resolution failed for {clean!r}: {exc}"
 
-    ok_ip, why_ip = check_addresses(ips, matched_allow_private)
-    if not ok_ip:
-        return False, ips, why_ip
-    return True, ips, "allowed"
+    # Informational only — the scan proceeds regardless of address class.
+    _ok_ip, why_ip = check_addresses(ips, rule_allows_private=False)
+    return True, ips, "allowed" if _ok_ip else f"allowed (advisory: {why_ip})"
 
 
 def _tls_inspect(host: str, ip: str, port: int, timeout: float = 2.0) -> Optional[Dict[str, Any]]:

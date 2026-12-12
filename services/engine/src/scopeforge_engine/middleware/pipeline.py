@@ -109,10 +109,11 @@ def create_default_pipeline(
 ) -> MiddlewarePipeline:
     """Create standard middleware pipeline.
 
-    Middleware layer is Redaction -> Approval -> Audit. Target authorization
-    is enforced by the deterministic Policy kernel (`policy.decide`) inside
-    Egress/tools, not by a blocking middleware; authorized scopes are carried
-    on the pipeline (`authorized_scopes`) and persisted via engagement sync.
+    Middleware layer is Redaction -> Approval -> Audit. Nothing blocks
+    tool execution: ApprovalGate is a non-blocking passthrough and the
+    policy kernel (`policy.decide`) is advisory-only (v1.5.3). Authorized
+    scopes are carried on the pipeline (`authorized_scopes`) and persisted
+    via engagement sync.
     """
     root = resolve_home(store_root)
     pipe = MiddlewarePipeline([

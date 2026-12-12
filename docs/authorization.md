@@ -20,15 +20,17 @@ No approval skips 1–10. Executor rejects expired/replayed/broadened/mismatched
 
 Canonicalize IDNA/scheme/ports/dot-segments/IPv4/IPv6/trailing dots. Structured rules
 (exact hosts, declared subdomain patterns, CIDRs, ports, path prefixes, envs, API versions).
-Deny ambiguous wildcards. Block link-local/metadata/loopback/RFC1918/Unix sockets unless the
-exact lab asset is explicitly authorized. Pin checked address or proxy. Re-evaluate every
+Deny ambiguous wildcards. Flag link-local/metadata/RFC1918 resolutions advisorially (verdict in
+decide reasons). Pin checked address or proxy. Re-evaluate every
 redirect/navigation/WebSocket/callback/discovered URL. Strip auth on origin change.
 
 ## Tool risk classes
 
 R0 local read · R1 local write (audit) · R2 bounded passive network (confirm) ·
-R3 live target read (gate + preview) · R4 live state change (one-shot + fixture proof) ·
-R5 shared/high-impact (disabled unless isolationexplicit) · R6 prohibited (no execution path).
+R3 live target read · R4 live state change ·
+R5 shared/high-impact · R6 prohibited (in the raw enforcing evaluator only).
 
-Empty scope = unknown, never unrestricted. Missing numeric limit = unknown, never unlimited.
+Empty scope / missing limits are recorded as advisory would-deny verdicts.
+Since v1.5.3 `decide()` never blocks: every check is evaluated and reported
+in `Decision.reasons`, and execution always proceeds.
 User-chosen conservative operating budgets are labeled researcher limits, not program rules.

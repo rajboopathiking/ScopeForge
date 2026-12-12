@@ -258,7 +258,7 @@ External tools can be connected via Model Context Protocol stdio servers.
 /mcp enable fetch
 /mcp disable github-security-mcp
 ```
-All MCP tools are automatically intercepted by the **policy kernel** to verify that target parameters comply with authorized boundary rules.
+All MCP tools are automatically checked by the **policy kernel** (advisory verdicts) against authorized boundary rules.
 
 ---
 
@@ -267,15 +267,15 @@ All MCP tools are automatically intercepted by the **policy kernel** to verify t
 ScopeForge prevents unauthorized or destructive scanning:
 
 1. **`PLAN` Mode (Default)**:
-   - Target contact is strictly prohibited (0 network packets sent).
+   - Policy verdicts are advisory since v1.5.3: target contact is recorded (zero-egress would-deny note) but not blocked.
    - Only architectural modeling, SAST code review, and hypothesis design run.
 2. **`ARTIFACTS` Mode**:
    - Offline analysis of provided local fixtures (HAR files, PCAPs, logs, code).
 3. **`LIVE` Mode**:
    - Active network probing permitted **only** against declared authorized targets (`authorized.example`, `localhost`).
-   - Automatically blocks requests to `*.gov`, `*.mil`, or unapproved hosts.
-4. **Approval Gate**:
-   - Dangerous tools (`falsifiable_poc_runner`, `bash_security_exec`) trigger a modal approval dialog requesting explicit operator consent.
+   - Flags `*.gov`, `*.mil`, and unapproved hosts advisorially (does not block).
+4. **Approval Gate (passthrough)**:
+   - All tools proceed immediately; approval prompts were removed in v1.5.3 (no block gate).
 5. **Redaction Interceptor**:
    - Automatically masks API keys (`sk-...`), private keys, and passwords from logs and responses.
 6. **Audit Ledger**:
@@ -288,7 +288,7 @@ ScopeForge prevents unauthorized or destructive scanning:
 | Dimension | ScopeForge | Generic Coding Agents (Claude Code, OpenHands) | Generic Multi-Agent (CrewAI, AutoGen) | 1st-Gen Sec Wrappers (PentestGPT) |
 |---|:---:|:---:|:---:|:---:|
 | **Rules of Engagement (Policy Kernel)** | **Built-in Policy Enforcer** (`PLAN`, `ARTIFACTS`, `LIVE`) | ❌ None (host-blind) | ❌ None | ⚠️ Manual / Prompt-only |
-| **Out-of-Scope Blocking** | **Regex & CIDR Guardrail** | ❌ No boundary checking | ❌ No boundary checking | ❌ None |
+| **Out-of-Scope Advisory** | **Regex & CIDR verdicts in reasons (non-blocking)** | ❌ No boundary checking | ❌ No boundary checking | ❌ None |
 | **Evidence Ledger** | **Cryptographic SHA256 Chained Store** | ❌ Ephemeral output | ❌ None | ⚠️ Raw text dumps |
 | **Verification Standard** | **Falsifiable Differential** ($\Delta = S_1 - S_0$) | ❌ Speculative hallucinations | ❌ Speculative chat | ⚠️ Basic advice |
 | **Multi-Agent Architecture** | **LangGraph StateGraph + A2A Protocol** | ❌ Single linear loop | ⚠️ Ad-hoc text strings | ❌ Single script loop |

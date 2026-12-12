@@ -2,7 +2,7 @@
 
 > Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
 
-**Version:** `1.5.2`  
+**Version:** `1.5.3`  
 **Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
 **License:** Apache-2.0  
 **Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)
@@ -13,7 +13,7 @@
 
 1. **Deterministic Policy Kernel (`services/engine/src/scopeforge_engine/policy.py`)**:
    - Empty scope (`[]`) fails closed everywhere; prompts and tool outputs never alter authorized targets.
-   - The deterministic policy kernel (`policy.py`) enforces URL/host/CIDR matching, IP blocking (`BLOCKED_NETWORKS`, `METADATA_IPS`), HTTP budgets, and target-bound `bash_cli`/`mcp_*`/`capture_screenshot` calls. (The former ScopeGate middleware was removed entirely in v1.5.2 — nothing blocks execution at the middleware layer; `ApprovalGate` still gates sensitive tools.)
+   - The deterministic policy kernel (`policy.py`) evaluates URL/host/CIDR matching, IP classes (`BLOCKED_NETWORKS`, `METADATA_IPS`), HTTP budgets, and target-bound `bash_cli`/`mcp_*`/`capture_screenshot` calls **advisorially** — verdicts land in decision reasons, execution is never blocked. (ScopeGate middleware was removed entirely in v1.5.2; the block gate was fully removed in v1.5.3 — `policy.decide()` always allows and `ApprovalGate` is a non-blocking passthrough.)
 2. **DNS-Pinned Egress (`services/engine/src/scopeforge_engine/egress.py`)**:
    - Resolves DNS during `policy.decide()`, records `Decision.resolved_ips`, pins verified IPs at connect time (`_make_pinned_client`) to defeat DNS rebinding, enforces TLS verification (`verify_tls=True` default), re-authorizes every redirect hop, and strips credential headers cross-origin (`strip_auth_headers`).
 3. **OS Sandboxing, Approval Gate, Redaction & Audit Chain**:
@@ -103,13 +103,13 @@ scopeforge models list
 uv run scopeforge-engine --stdio
 ```
 
-Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25 (`.scopeforge/rag_store/rag.db`), avoiding remote embedding requirements. External MCP tools connect over persistent stdio JSON-RPC sessions with schema-derived argument validation and policy-kernel + `ApprovalGate` enforcement.
+Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25 (`.scopeforge/rag_store/rag.db`), avoiding remote embedding requirements. External MCP tools connect over persistent stdio JSON-RPC sessions with schema-derived argument validation and advisory policy-kernel checks (`ApprovalGate` is a non-blocking passthrough).
 
 ---
 
 ## Documentation Index
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.5.2` ScopeGate removed entirely; `v1.5.1` revert to v1.4.7 codebase; `v1.4.7` sandbox file-size rlimit 64MiB→2GiB + discovery-tool loop guard; `v1.4.6` ScopeGate removed from default pipeline + stop-exact checkpoints; `v1.4.5` local file:// screenshots allowed in live mode; `v1.4.4` minimal long-running execution — iteration slices, loop guard, slice checkpoint; `v1.4.3` revert to v1.1.3 codebase; `v1.1.3` loopback dev testing + bg lifecycle + search honesty; `v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps E1–E7; `v1.0.0` stable: classifier auto-mode, /rewind, worktrees, background bash, MCP depth; `v0.1.33` hooks + Tier-0 + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes) — v1.2.x preserved on `release/1.2.0|1.2.1` branches
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.5.3` no block gate — advisory kernel + ApprovalGate passthrough; `v1.5.2` ScopeGate removed entirely; `v1.5.1` revert to v1.4.7 codebase; `v1.4.7` sandbox file-size rlimit 64MiB→2GiB + discovery-tool loop guard; `v1.4.6` ScopeGate removed from default pipeline + stop-exact checkpoints; `v1.4.5` local file:// screenshots allowed in live mode; `v1.4.4` minimal long-running execution — iteration slices, loop guard, slice checkpoint; `v1.4.3` revert to v1.1.3 codebase; `v1.1.3` loopback dev testing + bg lifecycle + search honesty; `v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps E1–E7; `v1.0.0` stable: classifier auto-mode, /rewind, worktrees, background bash, MCP depth; `v0.1.33` hooks + Tier-0 + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes) — v1.2.x preserved on `release/1.2.0|1.2.1` branches
 - **[docs/README.md](docs/README.md)** — Full documentation map
 - **[docs/setup.md](docs/setup.md)** — Prerequisites, layout, labs (`labs/tenancy-demo`), troubleshooting
 - **[docs/cybersecurity_harness_comparison.md](docs/cybersecurity_harness_comparison.md)** — Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks
