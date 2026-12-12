@@ -136,10 +136,6 @@ class SkillManager:
 
     def reload(self) -> Dict[str, int]:
         """Rescan disk (future skill/MCP additions apply without restart)."""
-        try:
-            self._prompt_cache = {}
-        except Exception:
-            pass
         before = set(self.skills)
         self._load_all()
         # Drop activations for deleted skills (stale state never persists)
@@ -273,14 +269,7 @@ class SkillManager:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     def get_prompt_instructions(self, query: str = "") -> str:
-        """Generate formatted skill instructions to augment the LLM system prompt (cached per query+state)."""
-        _cache_key = (query or "", frozenset(self.active_skills), tuple(sorted(self.skills.keys())))
-        _cache = getattr(self, "_prompt_cache", None)
-        if _cache is None:
-            _cache = {}
-            self._prompt_cache = _cache
-        if _cache_key in _cache:
-            return _cache[_cache_key]
+        """Generate formatted skill instructions to augment the LLM system prompt."""
         matched = self.auto_match_skills(query) if query else [self.skills[k] for k in self.active_skills if k in self.skills]
         if not matched:
             return ""
@@ -302,11 +291,7 @@ class SkillManager:
                 )
             blocks.append(block)
 
-        _rendered = "\n\n### Activated Specialized Skills:\n" + "\n\n---\n\n".join(blocks)
-        if len(_cache) > 32:
-            _cache.clear()
-        _cache[_cache_key] = _rendered
-        return _rendered
+        return "\n\n### Activated Specialized Skills:\n" + "\n\n---\n\n".join(blocks)
 
     def create_skill(
         self,
