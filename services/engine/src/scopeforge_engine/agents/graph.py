@@ -895,6 +895,7 @@ from ..a2a.protocol import A2AIntent, A2AMessage
 from ..evidence import EvidenceVault
 from ..llm_providers.manager import ProviderManager
 from ..llm_providers.models import LLMConfig, ProviderType
+from ..context_manager import fit_window, needs_compaction, resolve_context_budget
 from ..hooks import load_hooks, run_hooks
 from ..mcp_bridge import MCPBridge
 from ..middleware.pipeline import MiddlewarePipeline, create_default_pipeline
@@ -2199,6 +2200,7 @@ class MultiAgentSecOpsOrchestrator:
         chat_model = self.provider_mgr.get_chat_model()
         active_cfg = self.provider_mgr.get_active_config()
         is_mock = self._is_mock_model(chat_model, active_cfg)
+        _ctx_budget, _ctx_reserve = resolve_context_budget(active_cfg)
 
         tool_map = {getattr(t, "name", str(t)): t for t in tools}
         model_to_call = chat_model
@@ -2213,7 +2215,10 @@ class MultiAgentSecOpsOrchestrator:
         if catalog_text:
             full_system_prompt = f"{system_prompt}\n\n{catalog_text}"
 
-        prompt_msgs = [SystemMessage(content=full_system_prompt)] + list(state["messages"][-24:])
+        prompt_msgs = fit_window(
+            [SystemMessage(content=full_system_prompt)] + list(state["messages"]),
+            token_budget=_ctx_budget, reserve_output_tokens=_ctx_reserve,
+        )
         local_only = self._is_local_provider(active_cfg)
         prompt_msgs = self.pipeline.run_before_llm(
             prompt_msgs,
@@ -2266,13 +2271,13 @@ class MultiAgentSecOpsOrchestrator:
                 if iteration > 0 and iteration % _slice_size == 0 and iteration not in _checkpointed_at:
                     _checkpointed_at.add(iteration)
                     _slice_checkpoint(iteration)
-                current_msgs = await self._compact_messages_with_llm(
-                    chat_model,
-                    current_msgs,
-                    max_messages=24,
-                    is_mock=is_mock,
-                    run_id=state.get("run_id"),
-                )
+                # Token-aware window (Phase 3): deterministic fit replaces
+                # count-based LLM compaction; objective + system always pinned.
+                if needs_compaction(current_msgs, token_budget=_ctx_budget,
+                                     reserve_output_tokens=_ctx_reserve):
+                    current_msgs = fit_window(
+                        current_msgs, token_budget=_ctx_budget,
+                        reserve_output_tokens=_ctx_reserve)
                 full_chunks = []
                 accumulated_stream = ""
 
