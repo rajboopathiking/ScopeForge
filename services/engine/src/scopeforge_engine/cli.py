@@ -601,6 +601,13 @@ class ScopeForgeCLI:
         )
 
         _update_notice = _latest_release_notice()
+        _orphans = []
+        try:
+            from .sec_tools.code_tools import orphaned_background_tasks
+
+            _orphans = [o for o in orphaned_background_tasks() if o.get("alive")]
+        except Exception:
+            _orphans = []
         banner_content = (
             f"[bold bright_cyan]⚡ ScopeForge[/bold bright_cyan] [bold white]v{__version__}[/] "
             f"[dim]· Autonomous Agent Harness & Coding Assistant[/dim]\n\n"
@@ -611,6 +618,7 @@ class ScopeForgeCLI:
             f"[bold]Dir:[/]      [dim]{cwd_str}[/]\n"
             f"[bold]Ready:[/]    [dim]{skills_count} skills discovered · {mcp_enabled}/{mcp_count} MCP servers enabled · SQLite FTS5 RAG online[/dim]\n"
             + (f"[yellow]⬆ {_update_notice}[/yellow]\n" if _update_notice else "")
+            + (f"[yellow]⚠ {len(_orphans)} orphaned background task(s) still running (pids: {', '.join(str(o.get('pid')) for o in _orphans[:3])}) — kill them or ignore[/yellow]\n" if _orphans else "")
             + f"\n[dim]Type [bold white]/help[/] for commands · [bold white]/mode[/] to cycle · [bold white]/model[/] to switch LLM[/dim]"
         )
 
@@ -1722,6 +1730,14 @@ class ScopeForgeCLI:
             _mcp_badge,
             _mcp_detail,
         )
+        # Updates (forced fresh check; also exposes install shadowing via executable path)
+        _upd = _latest_release_notice(force=True)
+        table.add_row(
+            "Updates",
+            "PyPI scopeforge",
+            "[bold yellow]● UPDATE AVAILABLE[/]" if _upd else "[bold green]● UP TO DATE[/]",
+            (_upd or f"v{__version__} is the latest seen from PyPI") + f" · running: {sys.executable}",
+        )
         # RAG
         table.add_row(
             "Memory",
@@ -1878,8 +1894,11 @@ def _completion_script(shell: str) -> str:
     )
 
 
-def _latest_release_notice() -> str:
-    """Once-daily cached PyPI latest-version check for the banner (fail-silent)."""
+def _latest_release_notice(force: bool = False) -> str:
+    """Once-daily cached PyPI latest-version check for the banner (fail-silent).
+
+    force=True (doctor) bypasses the cache age check and re-fetches now.
+    """
     try:
         from .store import resolve_home
 
@@ -1891,7 +1910,7 @@ def _latest_release_notice() -> str:
         except Exception:
             data = {}
         now = time.time()
-        if now - float(data.get("ts", 0) or 0) > 86400 or not data.get("version"):
+        if force or now - float(data.get("ts", 0) or 0) > 86400 or not data.get("version"):
             import urllib.request
 
             ctx = None

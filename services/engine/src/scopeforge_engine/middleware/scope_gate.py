@@ -17,6 +17,7 @@ from ..policy import (
     check_addresses,
     decide,
     decide_asset,
+    is_loopback_literal,
     system_resolver,
 )
 from .base import BaseMiddleware
@@ -153,6 +154,17 @@ class ScopeGateMiddleware(BaseMiddleware):
                 return val.rstrip(".")
             except ValueError:
                 val = val.split("/", 1)[0]
+        if val.startswith("["):
+            end = val.find("]")
+            if end != -1:
+                return val[1:end].strip()
+        if val.count(":") >= 2:
+            # Bare IPv6 literal — keep whole if it parses as an IP.
+            try:
+                ipaddress.ip_address(val)
+                return val.strip("[]/.").strip()
+            except ValueError:
+                pass
         if ":" in val and not val.startswith("["):
             val = val.split(":")[0]
         return val.strip("[]/.").strip()
@@ -332,6 +344,10 @@ class ScopeGateMiddleware(BaseMiddleware):
             return False, f"Invalid target {raw_target!r}: {exc}"
 
         if not policy.include:
+            # Dev-loopback exemption (mirrors policy.decide): literal loopback
+            # in live mode needs no scope — agent testing its own dev server.
+            if self.mode == "live" and is_loopback_literal(clean_host):
+                return True, "loopback dev exemption (live mode, empty scope)"
             return False, "No authorized target scope configured (empty scope = denied)"
 
         ok_asset, why_asset = decide_asset(canonical, policy.include, policy.exclude)
@@ -395,6 +411,8 @@ class ScopeGateMiddleware(BaseMiddleware):
         if forbidden:
             return False, reason
         if not policy.include:
+            if self.mode == "live" and is_loopback_literal(clean):
+                return True, "loopback dev exemption (live mode, empty scope)"
             return False, f"Target '{clean}' is NOT in authorized scope list (empty scope)"
         for scheme in ("https", "http"):
             try:

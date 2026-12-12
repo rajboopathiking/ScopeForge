@@ -4,6 +4,7 @@ Provides view_file, edit_file, write_file, glob_files, grep_search, and git inte
 """
 from __future__ import annotations
 
+import atexit
 import html
 import json
 import os
@@ -703,6 +704,70 @@ _BG_LOCK = threading.Lock()
 _BG_TASKS: Dict[str, Dict[str, Any]] = {}
 
 
+def _bg_sidecar(task_id: str) -> Path:
+    return _bg_log_dir() / f"{task_id}.json"
+
+
+def _kill_bg_task(task: Dict[str, Any]) -> None:
+    proc = task.get("_proc")
+    if proc is None:
+        return
+    try:
+        if hasattr(os, "killpg") and hasattr(os, "getpgid"):
+            os.killpg(os.getpgid(proc.pid), 9)
+        else:
+            proc.kill()
+    except Exception:
+        pass
+    if task.get("state") == "running":
+        task["state"] = "killed"
+
+
+def cleanup_background_tasks() -> List[str]:
+    """Kill every still-running background task (atexit/session-exit hook)."""
+    killed: List[str] = []
+    with _BG_LOCK:
+        tasks = dict(_BG_TASKS)
+    for tid, t in tasks.items():
+        if t.get("state") == "running":
+            _kill_bg_task(t)
+            killed.append(tid)
+    return killed
+
+
+def orphaned_background_tasks() -> List[Dict[str, Any]]:
+    """Sidecars left by dead parent processes (pid still alive = orphan server)."""
+    out: List[Dict[str, Any]] = []
+    try:
+        d = _bg_log_dir()
+    except Exception:
+        return out
+    for f in sorted(d.glob("bg_*.json")):
+        try:
+            meta = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        pid = int(meta.get("pid") or 0)
+        alive = False
+        if pid:
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except ProcessLookupError:
+                alive = False
+            except PermissionError:
+                alive = True
+            except OSError:
+                alive = False
+        out.append({"task_id": meta.get("task_id", f.stem), "pid": pid,
+                    "command": meta.get("command", ""), "started_at": meta.get("started_at"),
+                    "alive": alive})
+    return out
+
+
+atexit.register(cleanup_background_tasks)
+
+
 def _bg_log_dir() -> Path:
     d = resolve_home() / "bg_tasks"
     d.mkdir(parents=True, exist_ok=True)
@@ -764,6 +829,12 @@ def bash_background_run(command: str, timeout_s: int = 3600) -> str:
         }
         with _BG_LOCK:
             _BG_TASKS[task_id] = task
+        try:
+            _bg_sidecar(task_id).write_text(json.dumps({
+                "task_id": task_id, "pid": proc.pid, "command": command,
+                "started_at": task["started_at"]}), encoding="utf-8")
+        except Exception:
+            pass
 
         def _waiter(t=task, limit=max(1, int(timeout_s))):
             try:
@@ -787,6 +858,10 @@ def bash_background_run(command: str, timeout_s: int = 3600) -> str:
             except Exception:
                 t["state"] = "failed"
             finally:
+                try:
+                    _bg_sidecar(t["task_id"]).unlink(missing_ok=True)
+                except Exception:
+                    pass
                 t["ended_at"] = time.time()
                 t["duration_s"] = round(t["ended_at"] - t["started_at"], 2)
                 for closer in (t.get("_fh"),):
@@ -912,6 +987,35 @@ def ask_user_question(question: str, options: str = "") -> str:
                        "index": index, "question": q}, indent=2)
 
 
+def _parse_ddg_results(content: str, max_results: int) -> List[Dict[str, str]]:
+    """Parse DuckDuckGo lite/html result pages (tolerant of both shapes)."""
+    out: List[Dict[str, str]] = []
+    links = re.findall(r"<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", content, re.DOTALL)
+    snippets = re.findall(r"class=[\"']result-snippet[\"'][^>]*>(.*?)<", content, re.DOTALL)
+    if not snippets:
+        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', content, re.DOTALL)
+    for href, title_html in links:
+        if "uddg=" in href:
+            m = re.search(r"uddg=([^&]+)", href)
+            clean_url = urllib.parse.unquote(m.group(1)) if m else href
+        elif href.startswith("http://") or href.startswith("https://"):
+            if "duckduckgo.com" in href:  # nav/internal links, not results
+                continue
+            clean_url = href
+        else:
+            continue
+        title = html.unescape(re.sub(r"<[^>]+>", "", title_html).strip())
+        if not (clean_url and title):
+            continue
+        snip = ""
+        if snippets:
+            snip = html.unescape(re.sub(r"<[^>]+>", "", snippets[min(len(out), len(snippets) - 1)]).strip())
+        out.append({"title": title, "url": clean_url, "snippet": snip})
+        if len(out) >= max_results:
+            break
+    return out
+
+
 @tool
 def google_web_search(query: str, max_results: int = 5) -> str:
     """Search Google and the web for live technical documentation, code, CVEs, or general info.
@@ -923,6 +1027,7 @@ def google_web_search(query: str, max_results: int = 5) -> str:
         return json.dumps({"error": "Search query cannot be empty."})
 
     results: List[Dict[str, str]] = []
+    provider_errors: List[str] = []
 
     # Robust SSL context for macOS and diverse environments
     import ssl
@@ -950,45 +1055,27 @@ def google_web_search(query: str, max_results: int = 5) -> str:
                         "url": r.get("url", ""),
                         "snippet": r.get("content", ""),
                     })
-        except Exception:
-            pass
+        except Exception as exc:
+            provider_errors.append(f"tavily: {exc}")
 
-    # 2. DuckDuckGo live HTML POST scraper (zero-credential fallback)
+    # 2. DuckDuckGo lite (zero-credential; html.duckduckgo.com now bot-blocks scrapers)
     if not results:
         try:
-            url = "https://html.duckduckgo.com/html/"
-            form_data = urllib.parse.urlencode({"q": query}).encode("utf-8")
+            lite_url = "https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode({"q": query})
             ddg_req = urllib.request.Request(
-                url,
-                data=form_data,
+                lite_url,
                 headers={
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                    "Referer": "https://html.duckduckgo.com/",
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+                    "Referer": "https://lite.duckduckgo.com/",
                 },
             )
             with urllib.request.urlopen(ddg_req, context=ssl_ctx, timeout=8) as resp:
                 content = resp.read().decode("utf-8", errors="ignore")
-
-            titles = re.findall(r'<a[^>]+class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>', content)
-            snippets = re.findall(r'<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)</a>', content)
-
-            for i in range(min(len(titles), max_results)):
-                href, title_html = titles[i]
-                if "uddg=" in href:
-                    m = re.search(r"uddg=([^&]+)", href)
-                    clean_url = urllib.parse.unquote(m.group(1)) if m else href
-                else:
-                    clean_url = href
-                title = html.unescape(re.sub(r"<[^>]+>", "", title_html).strip())
-                snip = html.unescape(re.sub(r"<[^>]+>", "", snippets[i]).strip()) if i < len(snippets) else ""
-                if clean_url and title:
-                    results.append({
-                        "title": title,
-                        "url": clean_url,
-                        "snippet": snip,
-                    })
-        except Exception:
-            pass
+            results = _parse_ddg_results(content, max_results)
+            if not results:
+                provider_errors.append("duckduckgo-lite: no parseable results (possible bot block)")
+        except Exception as exc:
+            provider_errors.append(f"duckduckgo-lite: {exc}")
 
     # 3. Wikipedia API fallback
     if not results:
@@ -1006,14 +1093,22 @@ def google_web_search(query: str, max_results: int = 5) -> str:
                         "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(item.get('title', ''))}",
                         "snippet": html.unescape(re.sub(r"<[^>]+>", "", item.get("snippet", "")).strip()),
                     })
-        except Exception:
-            pass
+        except Exception as exc:
+            provider_errors.append(f"wikipedia: {exc}")
 
-    return json.dumps({
+    payload: Dict[str, Any] = {
         "query": query,
         "results_count": len(results),
         "results": results,
-    }, indent=2)
+        "provider_errors": provider_errors,
+    }
+    if not results:
+        payload["error"] = (
+            "all search providers returned no usable results"
+            + (f" ({'; '.join(provider_errors)})" if provider_errors else "")
+            + "; do not treat empty results as 'nothing exists' — verify via package docs/site-packages instead"
+        )
+    return json.dumps(payload, indent=2)
 
 
 @tool

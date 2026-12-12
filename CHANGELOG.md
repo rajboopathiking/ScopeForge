@@ -2,6 +2,16 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.1.3] — 2026-12-12
+
+### Session Correctness: Loopback Dev Testing, Background Lifecycle, Search Honesty
+- **Loopback dev exemption (`policy.py`, `middleware/scope_gate.py`)**: in `live` mode with empty scope, literal loopback targets (`127.0.0.0/8`, `::1`, `localhost`) are allowed so agents can test their own dev servers (`curl http://127.0.0.1:8000/...` no longer blocked). Strictly literal-based: hostnames merely resolving to loopback, RFC1918, and metadata addresses remain denied; non-live modes unaffected. Also fixed pre-existing IPv6 mangling in `ScopeGateMiddleware._clean_host` (bracketed/bare IPv6 hosts were corrupted before matching).
+- **Background task lifecycle (`sec_tools/code_tools.py`, CLI banner)**: tasks write pid sidecars; `atexit` cleanup kills still-running background tasks on process exit (no more orphaned servers holding ports after Ctrl+C); CLI banner warns about orphaned background tasks from dead parents with their pids.
+- **Search honesty (`google_web_search`)**: provider failures are surfaced in `provider_errors` (never silent-empty results); dead DuckDuckGo HTML scrape replaced with the lite endpoint + tolerant parser (`_parse_ddg_results`); empty results now carry an explicit error telling the model not to treat them as "nothing exists".
+- **Prompt discipline (`agents/graph.py`)**: supervisor + DevAgent rules — verify unfamiliar APIs via `inspect.signature`/installed docs/examples before coding against them (timeboxed archaeology, smoke-test early), macOS has no GNU `timeout` (use tool timeouts/background runs), loopback dev-server testing guidance.
+- **Doctor truth (`cli.py`)**: `/doctor` force-rechecks PyPI for updates (bypasses the daily cache) and shows the running executable path, exposing PATH-shadowed stale installs.
+- **Tests**: 9 new tests (`tests/test_1_1_3.py`) — loopback literal matrix (kernel + gate, DNS-to-loopback denied), bg cleanup kill, orphan detection (alive/dead pids), DDG parser shapes, search error surfacing, prompt-rule presence.
+
 ## [1.1.2] — 2026-12-12
 
 ### Resume From Anywhere + Post-Write Verification

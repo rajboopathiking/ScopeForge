@@ -2946,7 +2946,16 @@ class MultiAgentSecOpsOrchestrator:
                 "(e.g. Streamlit, FastAPI, Flask, Python script), ALWAYS write the code files first using `write_file(file_path=..., content=...)` "
                 "BEFORE attempting to run or test them with `bash_cli`. Never attempt to run a file before writing it to disk.\n"
                 "11. INTERACTIVE & LONG-RUNNING SERVICES: For dev servers or daemons (like `streamlit run`), pass `--server.headless true` "
-                "or run with a short timeout to verify startup without blocking indefinitely.\n\n"
+                "or run with a short timeout to verify startup without blocking indefinitely.\n"
+                "12. VERIFY UNFAMILIAR APIS BEFORE CODING AGAINST THEM: inspect the installed package first "
+                "(`inspect.signature`, package README/docs/examples inside site-packages, `--help`). Never guess a "
+                "framework API from memory — hallucinated methods fail at import. Timebox source archaeology to a few "
+                "targeted lookups, then write a minimal smoke test (import / TestClient) and iterate on real errors.\n"
+                "13. LOCAL DEV SERVERS: macOS has no GNU `timeout` binary — pass timeouts via the bash_cli timeout "
+                "parameter or bash_background_run + poll. Literal loopback (127.0.0.1/localhost) is allowed in live "
+                "mode with empty scope for testing your own dev server; everything else still needs /scope add.\n"
+                "14. EXPLORATION BUDGET: after ~5 discovery actions without writing or executing code, stop researching "
+                "and act on partial knowledge — verify by execution, not by reading more framework source.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
@@ -3433,7 +3442,8 @@ class MultiAgentSecOpsOrchestrator:
                     "1. Execute each step sequentially using your tools until the user's objective is fully accomplished.\n"
                     "2. Never ask the user to run commands or edit files when you can do it directly with your tools.\n"
                     "3. Format diffs, code changes, and execution results clearly in markdown.\n"
-                    "4. Prefix your final comprehensive response with '### [DevAgent] Code Workspace & Developer Operations'."
+                    "4. Prefix your final comprehensive response with '### [DevAgent] Code Workspace & Developer Operations'.\n"
+                    "5. Verify unfamiliar APIs first (inspect.signature / installed package docs & examples) — never guess framework APIs from memory. Smoke-test what you write (import or execute) before claiming done; macOS has no GNU `timeout` (use the tool timeout parameter or bash_background_run)."
                 )
                 dev_prompt += "\n" + self.skill_mgr.get_prompt_instructions(str(last_message))
                 a2a_msg = self.a2a_bus.send(
