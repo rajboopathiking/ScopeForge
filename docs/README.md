@@ -14,6 +14,7 @@
 | **[hackbot.md](hackbot.md)** | Autonomous hackbot planner: attack graph, coverage ledger, Bayesian hypotheses, tool pickup, parallel scheduler; agent tools, skill, MCP server | `scopeforge_engine/hackbot/` |
 | **[hooks.md](hooks.md)** | Lifecycle hooks (`PreToolUse`/`PostToolUse`/`SessionStart`/`Stop`) from `hooks.json` | `scopeforge_engine/hooks.py` |
 | [claude-code-gap-analysis.md](claude-code-gap-analysis.md) | Claude Code feature-parity audit, ROI-ranked backlog | This file |
+| [long-running-reliability-plan.md](long-running-reliability-plan.md) | Durable execution roadmap (v1.2.0–v1.4.0): scope registration, iteration slices, token context, task ledger, checkpoints, detached processes | This file + `agents/graph.py`, `session.py`, `store.py` |
 | **[cybersecurity_harness_comparison.md](cybersecurity_harness_comparison.md)** | Why ScopeForge is better than generic agent harnesses for cybersecurity tasks | Architecture & Evaluation |
 | [architecture.md](architecture.md) | Two-process model, JSON-RPC stdio, run store, dependency rules, diagrams | `apps/terminal` + `services/engine` + `packages/protocol-schema` |
 | [threat-model.md](threat-model.md) | Assets, actors, trust boundaries, abuse cases, mitigations | `plan.md` §16 + `services/engine/src/scopeforge_engine/policy.py` |
