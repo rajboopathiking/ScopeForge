@@ -1,6 +1,6 @@
 [project]
 name = "scopeforge"
-version = "0.1.30"
+version = "0.1.31"
 description = "ScopeForge — Fail-Closed Cybersecurity Agent Harness & Autonomous Coding CLI/TUI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -69,6 +69,7 @@ sf = "scopeforge_engine.cli:main"
 agi = "scopeforge_engine.cli:main"
 scopeforge-tui = "scopeforge_engine.tui.app:main"
 scopeforge-engine = "scopeforge_engine.server:main"
+scopeforge-hackbot-mcp = "scopeforge_engine.hackbot.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]

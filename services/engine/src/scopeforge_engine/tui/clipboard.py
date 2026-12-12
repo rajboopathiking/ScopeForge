@@ -7,6 +7,7 @@ Windows `clip`/`powershell` support, and Textual fallback.
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import shutil
 import subprocess
@@ -117,19 +118,20 @@ def copy_to_system_clipboard(text: str) -> bool:
     except Exception:
         pass
 
-    # 5. Try tkinter if available
-    try:
-        import tkinter as tk  # type: ignore
+    # 5. Try tkinter if available (skip in headless CI runners)
+    if not os.environ.get("CI"):
+        try:
+            import tkinter as tk  # type: ignore
 
-        r = tk.Tk()
-        r.withdraw()
-        r.clipboard_clear()
-        r.clipboard_append(text)
-        r.update()
-        r.destroy()
-        return True
-    except Exception:
-        pass
+            r = tk.Tk()
+            r.withdraw()
+            r.clipboard_clear()
+            r.clipboard_append(text)
+            r.update()
+            r.destroy()
+            return True
+        except Exception:
+            pass
 
     return False
 
@@ -225,18 +227,19 @@ def paste_from_system_clipboard() -> str:
     except Exception:
         pass
 
-    # 5. Try tkinter if available
-    try:
-        import tkinter as tk  # type: ignore
+    # 5. Try tkinter if available (skip in headless CI runners)
+    if not os.environ.get("CI"):
+        try:
+            import tkinter as tk  # type: ignore
 
-        r = tk.Tk()
-        r.withdraw()
-        val = r.clipboard_get()
-        r.destroy()
-        if isinstance(val, str):
-            return val
-    except Exception:
-        pass
+            r = tk.Tk()
+            r.withdraw()
+            val = r.clipboard_get()
+            r.destroy()
+            if isinstance(val, str):
+                return val
+        except Exception:
+            pass
 
     return ""
 

@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { EngineClient } from "../../packages/protocol-ts/src/client.js";
+import { fileURLToPath } from "node:url";
+import { EngineClient, resolvePythonCommand } from "../../packages/protocol-ts/src/client.js";
 import {
   METHOD_NAMES,
   PROTOCOL_VERSION,
 } from "../../packages/protocol-ts/src/generated.js";
 import { spawn } from "node:child_process";
 
-const SERVER = new URL(
-  "../../services/engine/src/scopeforge_engine/server.py",
-  import.meta.url,
-).pathname;
+const SERVER = fileURLToPath(
+  new URL("../../services/engine/src/scopeforge_engine/server.py", import.meta.url),
+);
 
 function rawCall(
   lines: string[],
@@ -17,13 +17,22 @@ function rawCall(
   timeoutMs = 8000,
 ): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const p = spawn("python3", [SERVER]);
+    const p = spawn(resolvePythonCommand(), [SERVER], {
+      env: { PYTHONUTF8: "1", ...process.env },
+    });
     let buf = "";
+    let errBuf = "";
+    let settled = false;
     const out: string[] = [];
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       p.kill();
-      reject(new Error("timeout waiting engine output"));
+      reject(new Error(`timeout waiting engine output${errBuf.trim() ? `: ${errBuf.trim()}` : ""}`));
     }, timeoutMs);
+    p.stderr.on("data", (d: Buffer) => {
+      errBuf = (errBuf + d.toString()).slice(-2048);
+    });
     p.stdout.on("data", (d: Buffer) => {
       buf += d.toString();
       let idx: number;
@@ -31,6 +40,7 @@ function rawCall(
         out.push(buf.slice(0, idx));
         buf = buf.slice(idx + 1);
         if (out.length >= expectLines) {
+          settled = true;
           clearTimeout(timer);
           p.kill();
           resolve(out);
@@ -38,14 +48,25 @@ function rawCall(
         }
       }
     });
-    p.on("error", reject);
+    p.on("exit", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`engine exited before responding (code=${code}, signal=${signal})${errBuf.trim() ? `: ${errBuf.trim()}` : ""}`));
+    });
+    p.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
     for (const l of lines) p.stdin.write(l + "\n");
   });
 }
 
 describe("protocol spine (Phase 1 exit criteria)", () => {
   it("handshake exposes capabilities + health", async () => {
-    const c = new EngineClient("python3", [SERVER]);
+    const c = new EngineClient(resolvePythonCommand(), [SERVER]);
     c.start();
     try {
       const init = (await c.initialize()) as { protocol_version: string };
@@ -62,7 +83,7 @@ describe("protocol spine (Phase 1 exit criteria)", () => {
   });
 
   it("streams 10,000 ordered events without loss", async () => {
-    const c = new EngineClient("python3", [SERVER]);
+    const c = new EngineClient(resolvePythonCommand(), [SERVER]);
     const seqs: number[] = [];
     c.onEvent = (e) => {
       if (e.method === "token.delta") seqs.push((e.params as { seq: number }).seq);
@@ -82,7 +103,7 @@ describe("protocol spine (Phase 1 exit criteria)", () => {
   }, 90000);
 
   it("cancellation stops a synthetic long task within one second", async () => {
-    const c = new EngineClient("python3", [SERVER]);
+    const c = new EngineClient(resolvePythonCommand(), [SERVER]);
     let seen = 0;
     c.onEvent = (e) => {
       if (e.method === "token.delta") seen++;
@@ -125,7 +146,7 @@ describe("protocol spine (Phase 1 exit criteria)", () => {
   });
 
   it("returns -32601 for unknown methods and survives restarts with replay", async () => {
-    const c = new EngineClient("python3", [SERVER]);
+    const c = new EngineClient(resolvePythonCommand(), [SERVER]);
     c.start();
     try {
       await c.initialize();

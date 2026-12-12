@@ -23,6 +23,13 @@ from .code_tools import (
     view_file,
     write_file,
 )
+from .hackbot_tools import (
+    ALL_HACKBOT_TOOLS,
+    hackbot_apply_result,
+    hackbot_ingest_plan,
+    hackbot_ingest_tool_result,
+    hackbot_status,
+)
 from .tools import (
     ALL_CYBER_TOOLS,
     bash_security_exec,
@@ -34,10 +41,15 @@ from .tools import (
     web_surface_probe,
 )
 
-ALL_SUITE_TOOLS = ALL_CYBER_TOOLS + ALL_CODE_TOOLS + ALL_ARTIFACT_TOOLS
+ALL_SUITE_TOOLS = ALL_CYBER_TOOLS + ALL_CODE_TOOLS + ALL_ARTIFACT_TOOLS + ALL_HACKBOT_TOOLS
 
 __all__ = [
     "ALL_ARTIFACT_TOOLS",
+    "ALL_HACKBOT_TOOLS",
+    "hackbot_ingest_plan",
+    "hackbot_ingest_tool_result",
+    "hackbot_apply_result",
+    "hackbot_status",
     "ALL_CYBER_TOOLS",
     "ALL_CODE_TOOLS",
     "ALL_SUITE_TOOLS",

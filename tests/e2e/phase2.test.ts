@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { EngineClient, type RpcEvent } from "../../packages/protocol-ts/src/client.js";
+import { fileURLToPath } from "node:url";
+import { EngineClient, resolvePythonCommand, type RpcEvent } from "../../packages/protocol-ts/src/client.js";
 import { runCli, type CliContext } from "../../apps/terminal/src/commands.js";
 import { journalAppend, journalReplay } from "../../apps/terminal/src/journal.js";
 
-const SERVER = new URL(
-  "../../services/engine/src/scopeforge_engine/server.py",
-  import.meta.url,
-).pathname;
+const SERVER = fileURLToPath(
+  new URL("../../services/engine/src/scopeforge_engine/server.py", import.meta.url),
+);
 
 const tmpHome = () => join(mkdtempSync(join(tmpdir(), "sf-e2e-")), ".scopeforge");
 const seqOf = (e: RpcEvent) => (e.params as { seq?: number }).seq as number;
@@ -17,7 +17,7 @@ const seqOf = (e: RpcEvent) => (e.params as { seq?: number }).seq as number;
 describe("Phase 2 gates over the real engine", () => {
   it("SIGKILL mid-stream loses no displayed events; resume continues the sequence", async () => {
     const home = tmpHome();
-    const mk = () => new EngineClient("python3", [SERVER], { env: { SCOPEFORGE_HOME: home } });
+    const mk = () => new EngineClient(resolvePythonCommand(), [SERVER], { env: { SCOPEFORGE_HOME: home } });
     const c1 = mk();
     const seen: RpcEvent[] = [];
     c1.onEvent = (e) => {

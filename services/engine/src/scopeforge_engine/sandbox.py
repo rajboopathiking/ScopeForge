@@ -23,6 +23,12 @@ SAFE_ENV_KEYS = (
     "USER",
     "LOGNAME",
     "SHELL",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "OS",
+    "USERPROFILE",
 )
 
 SECRET_ENV_SUBSTRINGS = (
