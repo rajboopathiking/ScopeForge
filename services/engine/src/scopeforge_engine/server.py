@@ -1002,6 +1002,7 @@ class Engine:
 
         # Phase 8: MCP + tool wrapper + HAR/Burp import
         if method in ("mcp.add", "mcp.list", "mcp.enable", "mcp.disable", "mcp.remove",
+                      "mcp.health", "mcp.tools", "skills.list",
                       "tool.list", "tool.invoke", "har.import", "burp.import"):
             try:
                 result = self._handle_phase8(method, params, trace)
@@ -1217,6 +1218,26 @@ class Engine:
                 if not ok:
                     raise ValueError(f"unknown server {params.get('name')!r}")
                 return {"removed": True}
+            if method in ("mcp.health", "mcp.tools"):
+                try:
+                    from .mcp_bridge import MCPBridge
+                except ImportError:
+                    from mcp_bridge import MCPBridge  # type: ignore[no-redef]
+                bridge = MCPBridge(home=self.store_root)
+                if method == "mcp.health":
+                    return {"servers": bridge.health()}
+                return {"tools": [{"name": t.name, "description": t.description}
+                                   for t in bridge.get_langchain_tools()]}
+        if method == "skills.list":
+            try:
+                from .skills.manager import SkillManager
+            except ImportError:
+                from skills.manager import SkillManager  # type: ignore[no-redef]
+            mgr = SkillManager(skills_dir=self.store_root / "skills")
+            return {"skills": [
+                {"name": s.name, "description": s.description, "triggers": list(s.triggers),
+                 "active": s.name in mgr.active_skills}
+                for s in mgr.list_skills()]}
         if method == "tool.list":
             try:
                 from .tools import NUCLEI_MANIFEST

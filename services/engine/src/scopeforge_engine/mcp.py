@@ -156,6 +156,7 @@ class _PersistentStdioSession:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._profile_path: str | None = None
+        self.notifications: list[dict] = []
         self._next_id = 1
         self._initialized = False
 
@@ -215,6 +216,11 @@ class _PersistentStdioSession:
                 try:
                     msg = json.loads(s)
                 except Exception:
+                    continue
+                if "method" in msg and str(msg.get("method", "")).startswith("notifications/"):
+                    self.notifications.append(msg)
+                    if len(self.notifications) > 50:
+                        del self.notifications[:-50]
                     continue
                 if msg.get("id") == expected_id:
                     out_q.append(msg)
@@ -445,6 +451,51 @@ class MCPClient:
         if "error" in r and r["error"]:
             raise RuntimeError(f"MCP {server.name}/{tool_name} error: {r['error']}")
         return sanitize_mcp_result(r.get("result", {}))
+
+    # -- Resources / Prompts / Tasks (stdio persistent sessions) ----------
+    def _stdio_result(self, server: MCPServer, method: str, params: dict,
+                      timeout_s: float = 20.0) -> dict:
+        if not server.enabled:
+            raise PermissionError(f"server {server.name!r} is not enabled")
+        if server.command.strip().startswith("http"):
+            raise RuntimeError(
+                f"{method} requires a stdio MCP server (HTTP transport not supported for {server.name!r})")
+        r = self._get_session(server).request(method, params, timeout_s=timeout_s)
+        if "error" in r and r["error"]:
+            raise RuntimeError(f"MCP {server.name}/{method} error: {r['error']}")
+        return sanitize_mcp_result(r.get("result", {}))
+
+    def list_resources_sync(self, server: MCPServer, timeout_s: float = 20.0) -> list:
+        res = self._stdio_result(server, "resources/list", {}, timeout_s)
+        return (res.get("data", {}) or {}).get("resources", []) or []
+
+    def read_resource_sync(self, server: MCPServer, uri: str, timeout_s: float = 20.0) -> dict:
+        return self._stdio_result(server, "resources/read", {"uri": uri}, timeout_s)
+
+    def list_prompts_sync(self, server: MCPServer, timeout_s: float = 20.0) -> list:
+        res = self._stdio_result(server, "prompts/list", {}, timeout_s)
+        return (res.get("data", {}) or {}).get("prompts", []) or []
+
+    def get_prompt_sync(self, server: MCPServer, name: str, arguments: dict | None = None,
+                        timeout_s: float = 20.0) -> dict:
+        return self._stdio_result(
+            server, "prompts/get", {"name": name, "arguments": arguments or {}}, timeout_s)
+
+    def task_action_sync(self, server: MCPServer, task_id: str, action: str = "get",
+                         timeout_s: float = 20.0) -> dict:
+        if action not in ("get", "result", "cancel"):
+            raise ValueError(f"unknown task action {action!r} (want get|result|cancel)")
+        return self._stdio_result(server, f"tasks/{action}", {"taskId": task_id}, timeout_s)
+
+    def drain_notifications(self, server: MCPServer) -> list:
+        """Pop captured notifications (e.g. tools/list_changed) for one server."""
+        with self._sessions_lock:
+            sess = self._sessions.get((server.name, server.command))
+        if sess is None:
+            return []
+        out = list(sess.notifications)
+        sess.notifications.clear()
+        return out
 
     async def _call_tool_http(self, server: MCPServer, tool_name: str, arguments: dict) -> dict:
         import httpx

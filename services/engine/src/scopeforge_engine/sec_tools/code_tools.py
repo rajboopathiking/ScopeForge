@@ -11,8 +11,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from langchain_core.tools import tool
@@ -104,6 +107,18 @@ def _check_ctx_freshness(path: Path) -> Tuple[bool, str]:
     return ctx.check_file_freshness(path)
 
 
+def _rewind_snapshot(path: Path) -> None:
+    """Snapshot file content before an agent mutation (best-effort, /rewind)."""
+    try:
+        from ..rewind import snapshot_before_write
+
+        ctx = get_security_context()
+        workspace = ctx.workspace if ctx is not None and ctx.workspace else Path.cwd()
+        snapshot_before_write(path, workspace)
+    except Exception:
+        pass
+
+
 @tool
 def view_file(file_path: str, start_line: int = 1, end_line: int = 100) -> str:
     """View the contents of a local file with line numbers and paging metadata.
@@ -192,6 +207,7 @@ def edit_file(
 
         count_applied = occurrences if replace_all else 1
         new_data = data.replace(target_content, replacement_content) if replace_all else data.replace(target_content, replacement_content, 1)
+        _rewind_snapshot(path)
         with open(path, "w", encoding="utf-8") as f:
             f.write(new_data)
         _record_ctx_read(path, content_bytes=new_data.encode("utf-8"))
@@ -240,6 +256,8 @@ def write_file(
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         file_mode = "a" if (append or chunk_index > 0) else "w"
+        if file_mode == "w":
+            _rewind_snapshot(path)
         with open(path, file_mode, encoding="utf-8") as f:
             f.write(content)
             f.flush()
@@ -273,6 +291,7 @@ def append_file(file_path: str, content: str) -> str:
         return json.dumps({"error": path_err, "file": file_path})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        _rewind_snapshot(path)
         with open(path, "a", encoding="utf-8") as f:
             f.write(content)
             f.flush()
@@ -618,6 +637,164 @@ def bash_cli(command: str, timeout: int = 120, output_file: Optional[str] = None
         }, indent=2)
 
 
+# ---------------------------------------------------------------------------
+# Background bash + Monitor (Claude Code-style long-running commands)
+# ---------------------------------------------------------------------------
+
+_BG_LOCK = threading.Lock()
+_BG_TASKS: Dict[str, Dict[str, Any]] = {}
+
+
+def _bg_log_dir() -> Path:
+    d = resolve_home() / "bg_tasks"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _bg_view(task: Dict[str, Any], tail_chars: int = 3000) -> Dict[str, Any]:
+    view = {k: task.get(k) for k in ("task_id", "command", "state", "return_code",
+                                     "started_at", "ended_at", "duration_s", "log_file")}
+    if tail_chars > 0:
+        try:
+            data = Path(task["log_file"]).read_text(encoding="utf-8", errors="replace")
+            view["output_tail"] = data[-tail_chars:]
+            view["output_bytes"] = len(data)
+        except OSError:
+            view["output_tail"] = ""
+            view["output_bytes"] = 0
+    return view
+
+
+@tool
+def bash_background_run(command: str, timeout_s: int = 3600) -> str:
+    """Start a long-running shell command in the background (non-blocking) and return its task_id.
+    Use for scans, builds, servers, or any command that would block bash_cli.
+    Poll progress with bash_background_status; stop it with bash_background_kill.
+    Args:
+        command: The terminal command line string to execute in the background.
+        timeout_s: Hard time limit in seconds before the task is killed (default 3600).
+    """
+    forbidden_patterns = ["rm -rf /", "mkfs", "dd if=", ":(){ :|:& };:", "chmod -R 777 /"]
+    for fb in forbidden_patterns:
+        if fb in command:
+            return json.dumps({"error": f"Command rejected: matches dangerous destructive pattern '{fb}'",
+                               "command": command, "success": False}, indent=2)
+    try:
+        ctx = get_security_context()
+        allow_network = bool(ctx is None or ctx.mode == "live")
+        workspace = ctx.workspace if ctx else Path.cwd()
+        env = clean_env({"CI": "true"}, preserve_workspace_env=True)
+        shell_argv, profile_path = wrap_command(
+            ["/bin/sh", "-c", command] if os.name == "posix" else [command],
+            workspace=workspace, allow_network=allow_network)
+        task_id = f"bg_{uuid.uuid4().hex[:10]}"
+        log_file = _bg_log_dir() / f"{task_id}.log"
+        log_fh = open(log_file, "w", encoding="utf-8")
+        proc = subprocess.Popen(
+            shell_argv if os.name == "posix" else command,
+            shell=(os.name != "posix"),
+            stdout=log_fh, stderr=subprocess.STDOUT, text=True, env=env,
+            cwd=str(workspace),
+            start_new_session=True if hasattr(os, "setsid") else False,
+            preexec_fn=rlimit_preexec(max_cpu_s=max(30, int(timeout_s))) if hasattr(os, "setsid") else None,
+        )
+        task: Dict[str, Any] = {
+            "task_id": task_id, "command": command, "state": "running",
+            "return_code": None, "started_at": time.time(), "ended_at": None,
+            "duration_s": None, "log_file": str(log_file), "_proc": proc,
+            "_profile_path": profile_path, "_fh": log_fh,
+        }
+        with _BG_LOCK:
+            _BG_TASKS[task_id] = task
+
+        def _waiter(t=task, limit=max(1, int(timeout_s))):
+            try:
+                rc = t["_proc"].wait(timeout=limit)
+                if t["state"] != "killed":
+                    t["state"] = "completed" if rc == 0 else "failed"
+                t["return_code"] = rc
+            except subprocess.TimeoutExpired:
+                t["state"] = "timeout"
+                try:
+                    if hasattr(os, "killpg") and hasattr(os, "getpgid"):
+                        os.killpg(os.getpgid(t["_proc"].pid), 9)
+                    else:
+                        t["_proc"].kill()
+                except Exception:
+                    pass
+                try:
+                    t["return_code"] = t["_proc"].wait(timeout=5)
+                except Exception:
+                    t["return_code"] = None
+            except Exception:
+                t["state"] = "failed"
+            finally:
+                t["ended_at"] = time.time()
+                t["duration_s"] = round(t["ended_at"] - t["started_at"], 2)
+                for closer in (t.get("_fh"),):
+                    try:
+                        closer and closer.close()
+                    except Exception:
+                        pass
+                pp = t.get("_profile_path")
+                if pp and Path(pp).exists():
+                    try:
+                        os.unlink(pp)
+                    except OSError:
+                        pass
+
+        threading.Thread(target=_waiter, daemon=True, name=f"sf-bg-{task_id}").start()
+        return json.dumps({"task_id": task_id, "state": "running", "command": command,
+                           "log_file": str(log_file), "timeout_s": int(timeout_s),
+                           "success": True,
+                           "hint": "Poll with bash_background_status(task_id); stop with bash_background_kill(task_id)."}, indent=2)
+    except Exception as e:
+        return json.dumps({"error": f"Failed to start background command: {e}",
+                           "command": command, "success": False}, indent=2)
+
+
+@tool
+def bash_background_status(task_id: str = "", tail_chars: int = 3000) -> str:
+    """Monitor background bash tasks: status/exit code of one task (with output tail) or all tasks.
+    Args:
+        task_id: Specific task_id returned by bash_background_run (empty = list all tasks).
+        tail_chars: How many trailing output characters to include for a single task (0 = none).
+    """
+    with _BG_LOCK:
+        tasks = dict(_BG_TASKS)
+    if task_id:
+        t = tasks.get(task_id)
+        if t is None:
+            return json.dumps({"error": f"Unknown background task '{task_id}'",
+                               "known_tasks": sorted(tasks)}, indent=2)
+        return json.dumps(_bg_view(t, tail_chars=tail_chars), indent=2)
+    return json.dumps({"tasks": [_bg_view(t, tail_chars=0) for t in tasks.values()]}, indent=2)
+
+
+@tool
+def bash_background_kill(task_id: str) -> str:
+    """Kill a running background bash task (whole process group).
+    Args:
+        task_id: Task id returned by bash_background_run.
+    """
+    with _BG_LOCK:
+        t = _BG_TASKS.get(task_id)
+    if t is None:
+        return json.dumps({"error": f"Unknown background task '{task_id}'"}, indent=2)
+    if t["state"] != "running":
+        return json.dumps({"task_id": task_id, "state": t["state"], "success": True,
+                           "note": "task already finished"}, indent=2)
+    try:
+        if hasattr(os, "killpg") and hasattr(os, "getpgid"):
+            os.killpg(os.getpgid(t["_proc"].pid), 9)
+        else:
+            t["_proc"].kill()
+        t["state"] = "killed"
+        return json.dumps({"task_id": task_id, "state": "killed", "success": True}, indent=2)
+    except Exception as e:
+        return json.dumps({"error": f"Failed to kill task: {e}", "task_id": task_id, "success": False}, indent=2)
+
+
 @tool
 def google_web_search(query: str, max_results: int = 5) -> str:
     """Search Google and the web for live technical documentation, code, CVEs, or general info.
@@ -833,6 +1010,9 @@ ALL_CODE_TOOLS = [
     git_status_tool,
     git_commit_tool,
     bash_cli,
+    bash_background_run,
+    bash_background_status,
+    bash_background_kill,
     google_web_search,
     capture_screenshot,
 ]

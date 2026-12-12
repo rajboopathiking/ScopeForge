@@ -9,7 +9,7 @@ PROTOCOL_MAJOR = 0
 PROTOCOL_MINOR = 1
 PROTOCOL_PATCH = 0
 
-METHOD_NAMES = ["initialize","capabilities","health","shutdown","run.create","run.list","run.status","run.cancel","run.close","event.subscribe","tool.cancel","provider.list","model.list","model.probe","case.create","case.list","case.show","case.update","artifact.import","evidence.list","evidence.show","evidence.redact","coverage.get","coverage.set","report.build","export.create","run.rebuild","policy.import","policy.check","policy.status","scope.show","chat.submit","case.execute","coach.score","coverage.report","tool.preview","tool.execute","approval.respond","lab.list","lab.launch","lab.stop","lab.reset","experiment.compare","evidence.diff","mcp.add","mcp.list","mcp.enable","mcp.disable","mcp.remove","tool.list","tool.invoke","har.import","burp.import"]
+METHOD_NAMES = ["initialize","capabilities","health","shutdown","run.create","run.list","run.status","run.cancel","run.close","event.subscribe","tool.cancel","provider.list","model.list","model.probe","case.create","case.list","case.show","case.update","artifact.import","evidence.list","evidence.show","evidence.redact","coverage.get","coverage.set","report.build","export.create","run.rebuild","policy.import","policy.check","policy.status","scope.show","chat.submit","case.execute","coach.score","coverage.report","tool.preview","tool.execute","approval.respond","lab.list","lab.launch","lab.stop","lab.reset","experiment.compare","evidence.diff","mcp.add","mcp.list","mcp.enable","mcp.disable","mcp.remove","mcp.health","mcp.tools","skills.list","tool.list","tool.invoke","har.import","burp.import"]
 EVENT_NAMES = ["token.delta","reasoning.summary","warning","error","run.checkpointed","budget.changed"]
 
 

@@ -284,6 +284,7 @@ class ScopeForgeSlashCompleter(Completer):
         ("/skill", "List, activate, deactivate, reload, or install agent skills"),
         ("/tools", "List callable built-in and discovered MCP tools"),
         ("/hooks", "List lifecycle hooks (PreToolUse/PostToolUse/SessionStart/Stop)"),
+        ("/rewind", "Restore files to the snapshot before an agent edit (list to inspect)"),
         ("/permissions", "Manage permission modes and scoped allow/deny rules"),
         ("/agent", "Direct next prompt to a specific agent (recon, audit, exploit, dev)"),
         ("/diff", "View git diff of uncommitted workspace modifications"),
@@ -1233,6 +1234,31 @@ class ScopeForgeCLI:
             else:
                 self.console.print(f"[bold red]Unknown command:[/] `{cmd}`. Type [bold white]/help[/] for available commands.")
 
+        elif cmd == "/rewind":
+            from .rewind import list_batches, restore_batch, restore_latest
+
+            ws = Path.cwd()
+            if args and args[0].lower() == "list":
+                batches = list_batches(ws)
+                if not batches:
+                    self.console.print("[dim]No rewind snapshots yet (created automatically on edit/write).[/dim]")
+                else:
+                    self.console.print(f"[bold]Rewind batches ({len(batches)}):[/]")
+                    for b in batches[-10:]:
+                        self.console.print(f"  • [cyan]{b['batch_id']}[/] [dim]{b['ts']}[/] — {', '.join(b['files'][:3])}")
+            else:
+                res = restore_batch(ws, args[0]) if args else restore_latest(ws)
+                if not res.get("batch_id"):
+                    self.console.print("[yellow]Nothing to rewind: no snapshots recorded.[/yellow]")
+                else:
+                    self.console.print(
+                        f"[green]✓ Rewound batch {res['batch_id']}:[/] "
+                        f"{len(res['restored'])} restored, {len(res['deleted'])} deleted(created-by-agent), "
+                        f"{len(res['skipped'])} skipped"
+                    )
+                    for s in res["skipped"]:
+                        self.console.print(f"  [dim]skipped: {s}[/dim]")
+
         elif cmd == "/permissions":
             gate = self.pipeline.get_middleware("ApprovalGate")
             report_md = execute_permissions_command(gate, args)
@@ -1305,6 +1331,7 @@ class ScopeForgeCLI:
         table.add_row("/skill [list|activate|deactivate|reload|install]", "Skills", "Manage agent skills (SKILL.md)")
         table.add_row("/tools", "Tools", "List callable built-in + discovered MCP tools")
         table.add_row("/hooks", "Hooks", "List lifecycle hooks from hooks.json (home + workspace)")
+        table.add_row("/rewind [list|<batch_id>]", "Rewind", "Restore files to pre-edit snapshot batch")
         table.add_row("/wiki [query]", "SecWiki", "Search security wiki knowledge base")
         table.add_row("/rag [query]", "LlamaIndex", "Search LlamaIndex cybersecurity RAG store")
 

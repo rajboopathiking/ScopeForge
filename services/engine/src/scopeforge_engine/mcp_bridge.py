@@ -123,6 +123,41 @@ class MCPBridge:
         total = sum(len(self._discover_cached(s)) for s in self.registry.get_enabled())
         return {"tools": total}
 
+    # -- Resources / Prompts / Tasks (MCP depth beyond tools) -------------
+    def _enabled_server(self, name: str) -> MCPServer:
+        for s in self.registry.get_enabled():
+            if s.name == name:
+                return s
+        raise PermissionError(f"MCP server {name!r} is not enabled (enable it first)")
+
+    def list_resources(self, name: str) -> List[Dict[str, Any]]:
+        return self.client.list_resources_sync(self._enabled_server(name))
+
+    def read_resource(self, name: str, uri: str) -> Dict[str, Any]:
+        return self.client.read_resource_sync(self._enabled_server(name), uri)
+
+    def list_prompts(self, name: str) -> List[Dict[str, Any]]:
+        return self.client.list_prompts_sync(self._enabled_server(name))
+
+    def get_prompt(self, name: str, prompt: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.client.get_prompt_sync(self._enabled_server(name), prompt, arguments)
+
+    def task_action(self, name: str, task_id: str, action: str = "get") -> Dict[str, Any]:
+        return self.client.task_action_sync(self._enabled_server(name), task_id, action)
+
+    def drain_notifications(self, name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Pop server notifications; a tools/list_changed triggers discovery refresh."""
+        servers = [self._enabled_server(name)] if name else self.registry.get_enabled()
+        out: List[Dict[str, Any]] = []
+        for srv in servers:
+            for note in self.client.drain_notifications(srv):
+                entry = {"server": srv.name, "method": note.get("method", ""),
+                         "params": note.get("params", {})}
+                out.append(entry)
+                if entry["method"] == "notifications/tools/list_changed":
+                    self.refresh(srv.name)
+        return out
+
     @staticmethod
     def _tool_name(server: MCPServer, tool: MCPTool) -> str:
         base = f"mcp_{server.name.replace('-', '_')}_{tool.name.replace('-', '_')}"

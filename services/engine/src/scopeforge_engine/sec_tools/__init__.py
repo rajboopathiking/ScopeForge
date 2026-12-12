@@ -30,6 +30,13 @@ from .hackbot_tools import (
     hackbot_ingest_tool_result,
     hackbot_status,
 )
+from .worktree_tools import (
+    ALL_WORKTREE_TOOLS,
+    worktree_create,
+    worktree_diff,
+    worktree_list,
+    worktree_remove,
+)
 from .tools import (
     ALL_CYBER_TOOLS,
     bash_security_exec,
@@ -41,10 +48,15 @@ from .tools import (
     web_surface_probe,
 )
 
-ALL_SUITE_TOOLS = ALL_CYBER_TOOLS + ALL_CODE_TOOLS + ALL_ARTIFACT_TOOLS + ALL_HACKBOT_TOOLS
+ALL_SUITE_TOOLS = ALL_CYBER_TOOLS + ALL_CODE_TOOLS + ALL_ARTIFACT_TOOLS + ALL_HACKBOT_TOOLS + ALL_WORKTREE_TOOLS
 
 __all__ = [
     "ALL_ARTIFACT_TOOLS",
+    "ALL_WORKTREE_TOOLS",
+    "worktree_create",
+    "worktree_list",
+    "worktree_remove",
+    "worktree_diff",
     "ALL_HACKBOT_TOOLS",
     "hackbot_ingest_plan",
     "hackbot_ingest_tool_result",

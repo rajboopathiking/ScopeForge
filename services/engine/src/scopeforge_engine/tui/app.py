@@ -1064,6 +1064,32 @@ class ScopeForgeTUIApp(App):
                 except Exception as e:
                     chat.add_agent_message("Supervisor", f"❌ Failed creating `SCOPEFORGE.md`: {e}")
 
+        elif action == "/rewind":
+            from ..rewind import list_batches, restore_batch, restore_latest
+
+            ws = Path.cwd()
+            if len(parts) > 1 and parts[1].lower() == "list":
+                batches = list_batches(ws)
+                if not batches:
+                    chat.add_agent_message("Supervisor", "⏪ No rewind snapshots yet (created automatically on edit/write).")
+                else:
+                    lines = "\n".join(
+                        f"- `{b['batch_id']}` ({b['ts']}): {', '.join(b['files'][:3])}"
+                        for b in batches[-10:]
+                    )
+                    chat.add_agent_message("Supervisor", f"⏪ **Rewind batches ({len(batches)}):**\n\n{lines}\n\nRestore: `/rewind <batch_id>` or `/rewind` for latest.")
+            else:
+                res = restore_batch(ws, parts[1]) if len(parts) > 1 else restore_latest(ws)
+                if not res.get("batch_id"):
+                    chat.add_agent_message("Supervisor", "⏪ Nothing to rewind: no snapshots recorded.")
+                else:
+                    chat.add_agent_message(
+                        "Supervisor",
+                        f"⏪ **Rewound batch `{res['batch_id']}`**: {len(res['restored'])} restored, "
+                        f"{len(res['deleted'])} deleted (created by agent), {len(res['skipped'])} skipped."
+                        + (f"\nSkipped: {'; '.join(res['skipped'][:3])}" if res["skipped"] else ""),
+                    )
+
         elif action == "/diff":
             from ..sec_tools.code_tools import git_diff_tool
             res = json.loads(git_diff_tool.invoke({"staged": False}))

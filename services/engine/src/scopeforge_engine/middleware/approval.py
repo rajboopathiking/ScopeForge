@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
 import json
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -61,10 +63,18 @@ class ApprovalGateMiddleware(BaseMiddleware):
         mode: str = "plan",
         permission_mode: str = "default",
         store_root: Optional[Path] = None,
+        classifier: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        classifier_timeout_s: float = 10.0,
     ):
         super().__init__(name="ApprovalGate", priority=15)
         self.approval_callback = approval_callback
         self.auto_approve = auto_approve
+        # Optional LLM classifier for permission_mode="auto" (Claude Code-style):
+        # callable(context_dict) -> "allow"|"deny"|"ask" (or {"decision":..., "reason":...}).
+        # Hard-gated tools (SENSITIVE_TOOLS, mcp_*) are NEVER classifier-approved.
+        self.classifier = classifier
+        self.classifier_timeout_s = max(1.0, float(classifier_timeout_s))
+        self._classifier_cache: Dict[str, Tuple[str, str]] = {}
         self.mode = mode.lower()
         pm = (permission_mode or "default").lower()
         self.permission_mode = pm if pm in VALID_PERMISSION_MODES else "default"
@@ -252,6 +262,48 @@ class ApprovalGateMiddleware(BaseMiddleware):
         except Exception:
             return ""
 
+    def _classify(self, tool_name: str, tool_args: Dict[str, Any], reason: str,
+                  metadata: Dict[str, Any]) -> Tuple[str, str]:
+        """Consult the auto-mode classifier. Returns (allow|deny|ask, reason).
+
+        Fail-closed semantics: errors/timeouts/unknown verdicts → "ask"
+        (fall through to the human approval flow). Only allow/deny verdicts
+        are cached (keyed by tool+args hash for the session).
+        """
+        if self.classifier is None:
+            return "ask", ""
+        try:
+            key = hashlib.sha256(json.dumps(
+                {"t": tool_name, "a": tool_args}, sort_keys=True, default=str).encode()).hexdigest()
+        except Exception:
+            key = ""
+        if key and key in self._classifier_cache:
+            return self._classifier_cache[key]
+        ctx = {
+            "tool_name": tool_name,
+            "tool_args": {str(k): str(v)[:500] for k, v in (tool_args or {}).items()},
+            "reason": reason,
+            "mode": self.mode,
+            "permission_mode": self.permission_mode,
+            "agent": metadata.get("agent", "Agent"),
+        }
+        try:
+            with ThreadPoolExecutor(max_workers=1) as ex:
+                raw = ex.submit(self.classifier, ctx).result(timeout=self.classifier_timeout_s)
+        except Exception as exc:
+            return "ask", f"classifier unavailable ({exc})"
+        verdict, creason = "ask", ""
+        if isinstance(raw, dict):
+            verdict = str(raw.get("decision") or raw.get("verdict") or "ask").strip().lower()
+            creason = str(raw.get("reason") or "")
+        elif isinstance(raw, str):
+            verdict = raw.strip().lower()
+        if verdict not in ("allow", "deny", "ask"):
+            verdict = "ask"
+        if verdict in ("allow", "deny") and key:
+            self._classifier_cache[key] = (verdict, creason)
+        return verdict, creason
+
     def _requires_approval(self, tool_name: str, tool_args: Dict[str, Any]) -> Tuple[bool, str, str]:
         if tool_name in SENSITIVE_TOOLS:
             sev = "HIGH" if tool_name in ("falsifiable_poc_runner", "bash_security_exec", "add_mcp_server") else "MEDIUM"
@@ -303,9 +355,23 @@ class ApprovalGateMiddleware(BaseMiddleware):
             if self.permission_mode == "accept-edits" and tool_name in WORKSPACE_EDIT_TOOLS:
                 return True, "", tool_args
             if self.permission_mode == "auto":
+                if self.classifier is None:
+                    return True, "", tool_args
+                _needs, _reason, _sev = self._requires_approval(tool_name, tool_args)
+                if not _needs:
+                    return True, "", tool_args
+                _verdict, _creason = self._classify(tool_name, tool_args, _reason, metadata)
+                if _verdict == "allow":
+                    return True, "", tool_args
+                if _verdict == "deny":
+                    return False, f"Auto-mode classifier DENIED '{tool_name}': {_creason or _reason}", tool_args
+                # "ask" → fall through to the human approval flow below.
+            elif any(self._rule_matches(r, tool_name, tool_args) for r in self.rules.get("allow", [])):
                 return True, "", tool_args
-            if any(self._rule_matches(r, tool_name, tool_args) for r in self.rules.get("allow", [])):
-                return True, "", tool_args
+
+        # Scoped allow rules also win for classifier-"ask" fallthroughs.
+        if not hard_gated and any(self._rule_matches(r, tool_name, tool_args) for r in self.rules.get("allow", [])):
+            return True, "", tool_args
 
         needs_approval, reason, severity = self._requires_approval(tool_name, tool_args)
         if not needs_approval:
