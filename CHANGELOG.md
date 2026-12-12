@@ -2,6 +2,13 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.3.0] — 2026-12-12
+
+### Durable Background Execution + Run Lifecycle
+- **Detached background processes (`sec_tools/code_tools.py`)**: `bash_background_run(detach=True)` survives session exit (default remains kill-on-exit via `atexit` cleanup, which now skips detached tasks). V2 sidecars record pid, pgid, start epoch, cwd, run_id, log file. After restart, `bash_background_status` reattaches by pid + start-time identity (`_proc_started_at` via `/proc` or `ps lstart`; unverifiable platforms report `identity_verified: null`); `bash_background_kill` refuses when identity proves pid reuse, otherwise kills the process group (with pid fallback when the recorded pgid is stale). Detached tasks appear in status listings with log tails.
+- **Run lifecycle (`session.py`, workflow commands, `agents/graph.py`)**: `HarnessSession.pause_run` (checkpoint-on-pause + `status=paused` + audit), `resume_run` (clears paused/cancelled), `cancel_run` (`status=cancelled`). Interactive `/run pause|resume|cancel|status <id>` across CLI/TUI (resume also clears flags after hydration). `orchestrator.run()` refuses to start a paused run with an explicit resume instruction instead of executing tools.
+- **Tests**: 5 new tests (`test_detach_lifecycle.py`) — detach survives cleanup + killable, sidecar reattach with identity verification, stale-identity kill refusal (pid-reuse guard), pause/resume/cancel transitions, workflow commands, paused-run execution guard. Full suite: **298 Python + 38 TS green**.
+
 ## [1.2.1] — 2026-12-12
 
 ### Context & Performance (Reliability Plan v1.2.1)

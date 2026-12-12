@@ -4056,6 +4056,21 @@ class MultiAgentSecOpsOrchestrator:
                 except RunValidationError:
                     active_run_id = None
 
+        if active_run_id:
+            try:
+                _rs = self.run_store.get_run(active_run_id)
+                if _rs.get("status") == "paused":
+                    return {
+                        "messages": [AIMessage(content=(
+                            f"⏸ Run `{active_run_id}` is paused (checkpoint saved). "
+                            f"Resume with `/run resume {active_run_id}` to continue."
+                        ))],
+                        "active_agent": "supervisor", "next_step": "end",
+                        "findings": [], "paused": True,
+                        "token_usage": {"input_tokens": 0, "output_tokens": 0},
+                    }
+            except Exception:
+                pass
         if gate:
             gate.set_mode(mode)
             gate.adapt_to_mission(user_message, scope)

@@ -727,6 +727,34 @@ class HarnessSession:
             pass
         return {"run": closed, "summary_path": str(summary_path), "summary": summary_text}
 
+    def pause_run(self, run_id: str) -> Dict[str, Any]:
+        """Pause a run between turns: checkpoint + status=paused (run() refuses to start)."""
+        from .checkpoints import load_checkpoint, write_checkpoint
+
+        cp = load_checkpoint(self.store, run_id) or {}
+        cp = write_checkpoint(self.store, run_id, {
+            "status": "paused", "agent": cp.get("agent", "supervisor"),
+            "iteration_count": int(cp.get("iteration_count", 0) or 0),
+            "slices": int(cp.get("slices", 0) or 0),
+            "turn_ceiling": int(cp.get("turn_ceiling", 0) or 0),
+            "completed_call_hashes": list(cp.get("completed_call_hashes") or []),
+            "completed_calls": list(cp.get("completed_calls") or []),
+        })
+        run = self.store.update_run(run_id, status="paused")
+        self.store.audit(run_id, "run.pause", f"iteration={cp.get('iteration_count')}")
+        return {"run": run, "checkpoint": cp}
+
+    def resume_run(self, run_id: str) -> Dict[str, Any]:
+        """Clear paused/cancelled flags so the run can execute again."""
+        run = self.store.update_run(run_id, status="active", cancelled=False)
+        self.store.audit(run_id, "run.resume", "")
+        return run
+
+    def cancel_run(self, run_id: str) -> Dict[str, Any]:
+        run = self.store.update_run(run_id, status="cancelled", cancelled=True)
+        self.store.audit(run_id, "run.cancel", "")
+        return run
+
     def export_run(self, run_id: str, *, include_originals: bool = False) -> Dict[str, Any]:
         """Create a secret-scanned portable tar.gz export of the active run."""
         return create_export(self.store, run_id, include_originals=include_originals)
@@ -799,15 +827,57 @@ def execute_workflow_command(
             out["markdown"] = f"✓ Created and switched to run `{rid}` (`{current_mode}`)."
             return out
 
-        if sub in ("use", "resume") and len(args) > 1:
-            return execute_workflow_command(
+        if sub in ("use", "resume"):
+            _target = args[1] if len(args) > 1 else "latest"
+            res = execute_workflow_command(
                 session,
                 pipeline,
-                f"/resume {args[1]}",
+                f"/resume {_target}",
                 current_mode=current_mode,
                 current_scope=current_scope,
                 session_findings=session_findings,
             )
+            try:
+                if res.get("run_id"):
+                    session.resume_run(res["run_id"])
+            except Exception:
+                pass
+            return res
+
+        if sub == "status":
+            rid = args[1] if len(args) > 1 else (session.run_id or _ensure_session_run(session, pipeline, current_mode))
+            run = session.store.get_run(rid)
+            from .checkpoints import load_checkpoint
+
+            cp = load_checkpoint(session.store, rid)
+            out["run_id"] = rid
+            out["markdown"] = (
+                f"### Run `{rid}`\n"
+                f"- **Mode:** `{run.get('mode')}` | **Status:** `{run.get('status')}` | **Stage:** `{run.get('stage')}`\n"
+                f"- **Cancelled:** `{run.get('cancelled', False)}` | **Events:** `{run.get('events', 0)}` | **Updated:** `{run.get('updated_at')}`\n"
+                f"- **Checkpoint:** "
+                + (f"v{cp.get('checkpoint_version')} status={cp.get('status')} iterations={cp.get('iteration_count')} completed-calls={len(cp.get('completed_call_hashes') or [])}"
+                   if cp else "none")
+            )
+            return out
+
+        if sub == "pause":
+            rid = args[1] if len(args) > 1 else (session.run_id or _ensure_session_run(session, pipeline, current_mode))
+            res = session.pause_run(rid)
+            out["run_id"] = rid
+            out["markdown"] = (
+                f"⏸ Paused run `{rid}` — checkpoint saved "
+                f"(iteration {res['checkpoint'].get('iteration_count', 0)}). "
+                f"Resume with `/run resume {rid}`."
+            )
+            return out
+
+        if sub == "cancel":
+            rid = args[1] if len(args) > 1 else (session.run_id or _ensure_session_run(session, pipeline, current_mode))
+            session.cancel_run(rid)
+            out["run_id"] = rid
+            out["markdown"] = f"🛑 Cancelled run `{rid}` (status=cancelled; resume to reactivate)."
+            return out
 
         if sub == "close":
             rid = _ensure_session_run(session, pipeline, current_mode)

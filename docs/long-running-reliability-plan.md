@@ -108,12 +108,14 @@ ledger survives restart; measured prompt-token reduction vs baseline.
    (sidecar gains pid + start-time identity + run_id + log offset);
    `bash_background_status` reattaches by identity-validated pid after
    restart; `cancel` via process group. Default remains kill-on-exit.
+   ✅ **Implemented** (`detach=True` survives exit; pid+pgid+start-time sidecars; identity-guarded reattach/kill).
 9. **Pause/resume/cancel**: `sf pause|resume|cancel|status <run_id>`
    (CLI mirrors existing RPC verbs) with checkpoint-on-pause.
 
 Acceptance: detached scan survives terminal close; resume discovers and
 reports it; cancel actually stops it; crash (kill -9) leaves consistent state.
 
+   ✅ **Implemented** (`pause_run/resume_run/cancel_run`, `/run pause|resume|cancel|status`, run() paused guard).
 ### v1.4.0 — Production orchestration
 10. **Execution budgets**: iteration/token/time/tool-call/cost ceilings;
     exhaustion → stop scheduling, resolve in-flight, checkpoint, report;
