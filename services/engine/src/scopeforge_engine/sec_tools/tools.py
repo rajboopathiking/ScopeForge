@@ -188,33 +188,6 @@ def _tls_inspect(host: str, ip: str, port: int, timeout: float = 2.0) -> Optiona
         return None
 
 
-WELL_KNOWN_SERVICES = {
-    21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "domain",
-    80: "http", 110: "pop3", 143: "imap", 443: "https",
-    3000: "http-alt", 3306: "mysql", 5000: "http-alt", 5432: "postgresql",
-    6379: "redis", 8000: "http-alt", 8080: "http-alt", 8443: "https-alt",
-    9000: "http-alt", 9200: "elasticsearch-http", 27017: "mongodb",
-}
-
-
-def _parse_nmap_text(stdout: str) -> List[Dict[str, Any]]:
-    """Parse `nmap -sV` table output into structured port entries."""
-    out: List[Dict[str, Any]] = []
-    for line in (stdout or "").splitlines():
-        m = re.match(r"^(\d{1,5})/(tcp|udp)\s+(\S+)\s+(\S+)(?:\s+(.*))?$", line.strip())
-        if not m:
-            continue
-        port_s, proto, state, service, product = m.groups()
-        entry: Dict[str, Any] = {
-            "port": int(port_s), "protocol": proto, "state": state,
-            "service": service,
-        }
-        if product:
-            entry["product"] = product.strip()
-        out.append(entry)
-    return out
-
-
 def _probe_single_port(host: str, ip: str, port: int, timeout: float = 0.8) -> Optional[Dict[str, Any]]:
     """Connect to ip:port, grab short banner, and inspect TLS when relevant."""
     family = socket.AF_INET6 if ":" in ip else socket.AF_INET
@@ -240,8 +213,6 @@ def _probe_single_port(host: str, ip: str, port: int, timeout: float = 0.8) -> O
             except Exception:
                 banner = ""
         entry: Dict[str, Any] = {"port": port, "state": "open", "ip": ip}
-        if port in WELL_KNOWN_SERVICES:
-            entry["service"] = WELL_KNOWN_SERVICES[port]
         if banner:
             entry["banner"] = sanitize_text(banner)
         if port in (443, 8443, 9443):
@@ -315,14 +286,11 @@ def recon_port_scan(
                 budgets=ctx.budgets if ctx else None,
                 approvals=ctx.approvals if ctx else None,
             )
-            parsed_ports = _parse_nmap_text(res.stdout or "")
             payload = {
                 "target": clean_target,
                 "resolved_ip": target_ip,
                 "scanner": "nmap",
                 "exit_code": res.exit_code,
-                "open_ports": [e for e in parsed_ports if e.get("state") == "open"],
-                "ports": parsed_ports,
                 "stdout": res.stdout[:4000],
                 "stderr": res.stderr[:1000],
             }

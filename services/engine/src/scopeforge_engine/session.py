@@ -23,7 +23,7 @@ from .proof_gate import evaluate as proof_gate_evaluate
 from .proof_gate import gate_result_transition
 from .reports import render_closeout, render_finding_report
 from .runs import CASE_RESULTS, RunStore, ValidationError
-from .store import read_jsonl, resolve_home, run_liveness as _run_liveness, utcnow
+from .store import read_jsonl, resolve_home, utcnow
 
 CANONICAL_MODES = ("plan", "artifacts", "live")
 
@@ -69,19 +69,10 @@ def _extract_evidence_ids(text: str) -> List[str]:
 class HarnessSession:
     """Authoritative RunStore + EvidenceVault session lifecycle manager."""
 
-    def __init__(self, store_root: str | Path | None = None, run_id: Optional[str] = None,
-                 surface: str = "python") -> None:
+    def __init__(self, store_root: str | Path | None = None, run_id: Optional[str] = None) -> None:
         self.store_root = resolve_home(store_root)
         self.store = RunStore(self.store_root)
         self.run_id: Optional[str] = run_id
-        self.surface = surface
-        if self.run_id:
-            try:
-                from .store import write_live
-
-                write_live(self.store_root, self.run_id, self.surface)
-            except Exception:
-                pass
 
     def ensure_run(
         self,
@@ -114,12 +105,6 @@ class HarnessSession:
         }
         run = self.store.create_run(mode=canon_mode, engagement=eng)
         self.run_id = run["run_id"]
-        try:
-            from .store import write_live
-
-            write_live(self.store_root, self.run_id, self.surface)
-        except Exception:
-            pass
         if pipeline is not None:
             self.sync_policy_to_run(self.run_id, pipeline, session_mode=mode)
         return self.run_id
@@ -317,12 +302,6 @@ class HarnessSession:
         forced_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Persist one full orchestrator turn (events, usage, audit, and run-state)."""
-        try:
-            from .store import write_live
-
-            write_live(self.store_root, run_id, self.surface)
-        except Exception:
-            pass
         self.store.get_run(run_id)
         canon_mode = canonical_run_mode(mode)
         seq = self._next_seq(run_id)
@@ -543,7 +522,6 @@ class HarnessSession:
                     "run_id": rid,
                     "mode": eng.get("session_mode") or run.get("mode", "plan"),
                     "status": run.get("status", "draft"),
-                    "liveness": _run_liveness(self.store_root, rid, run),
                     "stage": run.get("stage", "scope"),
                     "updated_at": run.get("updated_at") or run.get("created_at") or "",
                     "events": int(run.get("events", 0) or 0),
@@ -749,34 +727,6 @@ class HarnessSession:
             pass
         return {"run": closed, "summary_path": str(summary_path), "summary": summary_text}
 
-    def pause_run(self, run_id: str) -> Dict[str, Any]:
-        """Pause a run between turns: checkpoint + status=paused (run() refuses to start)."""
-        from .checkpoints import load_checkpoint, write_checkpoint
-
-        cp = load_checkpoint(self.store, run_id) or {}
-        cp = write_checkpoint(self.store, run_id, {
-            "status": "paused", "agent": cp.get("agent", "supervisor"),
-            "iteration_count": int(cp.get("iteration_count", 0) or 0),
-            "slices": int(cp.get("slices", 0) or 0),
-            "turn_ceiling": int(cp.get("turn_ceiling", 0) or 0),
-            "completed_call_hashes": list(cp.get("completed_call_hashes") or []),
-            "completed_calls": list(cp.get("completed_calls") or []),
-        })
-        run = self.store.update_run(run_id, status="paused")
-        self.store.audit(run_id, "run.pause", f"iteration={cp.get('iteration_count')}")
-        return {"run": run, "checkpoint": cp}
-
-    def resume_run(self, run_id: str) -> Dict[str, Any]:
-        """Clear paused/cancelled flags so the run can execute again."""
-        run = self.store.update_run(run_id, status="active", cancelled=False)
-        self.store.audit(run_id, "run.resume", "")
-        return run
-
-    def cancel_run(self, run_id: str) -> Dict[str, Any]:
-        run = self.store.update_run(run_id, status="cancelled", cancelled=True)
-        self.store.audit(run_id, "run.cancel", "")
-        return run
-
     def export_run(self, run_id: str, *, include_originals: bool = False) -> Dict[str, Any]:
         """Create a secret-scanned portable tar.gz export of the active run."""
         return create_export(self.store, run_id, include_originals=include_originals)
@@ -837,7 +787,7 @@ def execute_workflow_command(
                 sc = ", ".join(r["scope"][:2]) or "(empty)"
                 mark = "★ " if r["run_id"] == session.run_id else ""
                 lines.append(
-                    f"| `{mark}{r['run_id']}` | `{r['mode']}` | `{r['status']}` ({r.get('liveness', '?')}) | {r['cases']} | {r['evidence']} | `{sc}` |"
+                    f"| `{mark}{r['run_id']}` | `{r['mode']}` | `{r['status']}` | {r['cases']} | {r['evidence']} | `{sc}` |"
                 )
             out["markdown"] = "\n".join(lines)
             return out
@@ -849,57 +799,15 @@ def execute_workflow_command(
             out["markdown"] = f"✓ Created and switched to run `{rid}` (`{current_mode}`)."
             return out
 
-        if sub in ("use", "resume"):
-            _target = args[1] if len(args) > 1 else "latest"
-            res = execute_workflow_command(
+        if sub in ("use", "resume") and len(args) > 1:
+            return execute_workflow_command(
                 session,
                 pipeline,
-                f"/resume {_target}",
+                f"/resume {args[1]}",
                 current_mode=current_mode,
                 current_scope=current_scope,
                 session_findings=session_findings,
             )
-            try:
-                if res.get("run_id"):
-                    session.resume_run(res["run_id"])
-            except Exception:
-                pass
-            return res
-
-        if sub == "status":
-            rid = args[1] if len(args) > 1 else (session.run_id or _ensure_session_run(session, pipeline, current_mode))
-            run = session.store.get_run(rid)
-            from .checkpoints import load_checkpoint
-
-            cp = load_checkpoint(session.store, rid)
-            out["run_id"] = rid
-            out["markdown"] = (
-                f"### Run `{rid}`\n"
-                f"- **Mode:** `{run.get('mode')}` | **Status:** `{run.get('status')}` | **Stage:** `{run.get('stage')}`\n"
-                f"- **Cancelled:** `{run.get('cancelled', False)}` | **Events:** `{run.get('events', 0)}` | **Updated:** `{run.get('updated_at')}`\n"
-                f"- **Checkpoint:** "
-                + (f"v{cp.get('checkpoint_version')} status={cp.get('status')} iterations={cp.get('iteration_count')} completed-calls={len(cp.get('completed_call_hashes') or [])}"
-                   if cp else "none")
-            )
-            return out
-
-        if sub == "pause":
-            rid = args[1] if len(args) > 1 else (session.run_id or _ensure_session_run(session, pipeline, current_mode))
-            res = session.pause_run(rid)
-            out["run_id"] = rid
-            out["markdown"] = (
-                f"⏸ Paused run `{rid}` — checkpoint saved "
-                f"(iteration {res['checkpoint'].get('iteration_count', 0)}). "
-                f"Resume with `/run resume {rid}`."
-            )
-            return out
-
-        if sub == "cancel":
-            rid = args[1] if len(args) > 1 else (session.run_id or _ensure_session_run(session, pipeline, current_mode))
-            session.cancel_run(rid)
-            out["run_id"] = rid
-            out["markdown"] = f"🛑 Cancelled run `{rid}` (status=cancelled; resume to reactivate)."
-            return out
 
         if sub == "close":
             rid = _ensure_session_run(session, pipeline, current_mode)

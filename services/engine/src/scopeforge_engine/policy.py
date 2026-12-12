@@ -561,40 +561,20 @@ class BudgetTracker:
 
 class ApprovalLedger:
     """One-shot and session approvals. Session scope is the run; one-shot is
-    consumed by a single capability mint (Phase 7 enforces consumption).
-
-    Session grants may carry a TTL (`ttl_s`); expired grants are purged on
-    read. Every grant is appended to `history` (decisions from the approval
-    gate are recorded separately on the gate for the `/permissions history`
-    view).
-    """
+    consumed by a single capability mint (Phase 7 enforces consumption)."""
 
     def __init__(self) -> None:
         self.session: set[str] = set()
         self.oneshot: set[str] = set()
-        self._expires: Dict[str, float] = {}
-        self.history: List[Dict[str, Any]] = []
 
     @staticmethod
     def scope_for(action: Action) -> str:
         return f"{action.kind}:{action.method.upper()}:{action.url or action.impact}"
 
-    def grant(self, scope: str, kind: str, ttl_s: float = 0) -> None:
+    def grant(self, scope: str, kind: str) -> None:
         (self.session if kind == "session" else self.oneshot).add(scope)
-        if ttl_s and ttl_s > 0:
-            self._expires[scope] = time.time() + float(ttl_s)
-        else:
-            self._expires.pop(scope, None)
-        self.history.append({"ts": time.time(), "scope": scope, "kind": kind,
-                              "ttl_s": float(ttl_s or 0), "decision": "granted"})
 
     def granted(self, scope: str, kind: str) -> bool:
-        exp = self._expires.get(scope)
-        if exp is not None and time.time() > exp:
-            self.session.discard(scope)
-            self.oneshot.discard(scope)
-            self._expires.pop(scope, None)
-            return False
         if scope in self.session:
             return True
         return kind != "session" and scope in self.oneshot

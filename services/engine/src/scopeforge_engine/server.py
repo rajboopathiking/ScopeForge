@@ -457,12 +457,6 @@ class Engine:
                 e = resp_err(mid, ERR_BAD_PARAMS, f"unknown run_id {rid!r}", trace) if mid is not None else None
                 return e
             detail = {**run, "budget": self._budget()}
-            try:
-                from .store import run_liveness
-
-                detail["liveness"] = run_liveness(self.store_root, rid, run)
-            except Exception:
-                detail["liveness"] = "unknown"
             return resp_ok(mid, detail, trace, run_id=rid) if mid is not None else None
 
         if method == "run.close":
@@ -921,8 +915,7 @@ class Engine:
                                 trace) if mid is not None else None
             ledger = self.approvals.setdefault(rid, ApprovalLedger())
             if params.get("approved"):
-                ledger.grant(scope, kind if kind in ("one-shot", "session") else "one-shot",
-                             ttl_s=float(params.get("ttl_s") or 0))
+                ledger.grant(scope, kind if kind in ("one-shot", "session") else "one-shot")
                 try:
                     self.store.audit(rid, "approval.grant", f"{scope} ({kind})")
                 except (ValidationError, CorruptStore, StoreError, OSError):
