@@ -2,7 +2,7 @@
 
 > Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
 
-**Version:** `0.1.30`  
+**Version:** `0.1.31`  
 **Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
 **License:** Apache-2.0  
 **Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)
@@ -26,6 +26,8 @@
    - Built-in code intelligence & SAST (`map_attack_surface`, `trace_code_symbols`, `sast_code_audit` with intra-procedural Python AST taint tracking and multi-language sink/IDOR checks, plus optional `semgrep`, `bandit`, `gitleaks`, `trivy`, `nmap`, `nuclei`, `rg`).
 5. **Two-Process Protocol Spine**:
    - TypeScript CLI/TUI (`apps/terminal`) communicates via NDJSON JSON-RPC 2.0 (`packages/protocol-schema`) with the Python engine (`scopeforge-engine --stdio`).
+6. **Autonomous Hackbot Planner (`hackbot/`)**:
+   - Observation-driven attack planning — not a checklist: an attack-surface **graph** with A\* attack-path search, an asset×dimension **coverage ledger**, **Bayesian hypotheses** generated from graph patterns and updated from falsifiable test outcomes, footprint-aware **tool pickup**, and a health-aware **parallel scheduler** (AIMD concurrency, per-host pacing, circuit breakers). Exposed as agent tools (`hackbot_ingest_plan`, …), a bundled skill (`autonomous-hackbot`), and a stdio MCP server (`scopeforge-hackbot-mcp`, auto-seeded; enable with `/mcp enable hackbot`) usable from Claude Code or any MCP client. See [docs/hackbot.md](docs/hackbot.md).
 
 ---
 
@@ -56,6 +58,9 @@ scopeforge --permission-mode accept-edits -s api.example.com
 # or scriptable CLI:
 scopeforge init && scopeforge doctor
 scopeforge run start --mode plan
+# Autonomous hackbot (in-agent skill + MCP server for any MCP client):
+#   inside ScopeForge:  /skill activate autonomous-hackbot   |   /mcp enable hackbot
+#   inside Claude Code: claude mcp add scopeforge-hackbot -s user -- scopeforge-hackbot-mcp
 ```
 
 ### From Source (Full Monorepo Dev Loop)
@@ -104,7 +109,7 @@ Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25
 
 ## Documentation Index
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes)
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.1.31` autonomous hackbot planner; `v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes)
 - **[docs/README.md](docs/README.md)** — Full documentation map
 - **[docs/setup.md](docs/setup.md)** — Prerequisites, layout, labs (`labs/tenancy-demo`), troubleshooting
 - **[docs/cybersecurity_harness_comparison.md](docs/cybersecurity_harness_comparison.md)** — Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks

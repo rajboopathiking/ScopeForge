@@ -57,6 +57,29 @@ DEFAULT_SKILLS = [
             "4. **ScopeGate Check**: Verify origin target remains within authorized engagement boundaries."
         ),
     },
+    {
+        "name": "autonomous-hackbot",
+        "description": "Observation-driven autonomous attack planning over an attack-surface graph with Bayesian hypothesis tracking, coverage accounting, and parallel tool execution (authorized targets only).",
+        "triggers": ["hackbot", "autonomous", "attack planning", "attack path", "chaining", "recon coverage", "overlooked findings", "hunt"],
+        "instructions": (
+            "### Autonomous Hackbot Doctrine (engine: scopeforge_engine.hackbot)\n\n"
+            "Not a checklist: behavior is driven by the attack-surface graph, coverage ledger, "
+            "Bayesian hypotheses generated from observed patterns, and a health-aware parallel scheduler.\n\n"
+            "1. **Observe passive-first**: ingest parse_security_artifact/map_attack_surface/SAST output via "
+            "`hackbot_ingest_tool_result`, or explicit observations via `hackbot_ingest_plan`, before any active probe.\n"
+            "2. **Orient**: hypotheses are generated from graph patterns (object-id + auth boundary => BOLA scenario; "
+            "authed siblings beside an open endpoint => auth anomaly); chained scenarios come from A* attack paths.\n"
+            "3. **Decide**: act on the ranked frontier (information gain x posterior / cost); the tool picker prefers "
+            "low-footprint tools under the stealth profile.\n"
+            "4. **Act parallel**: independent actions run concurrently under per-host rate caps, AIMD concurrency, "
+            "circuit breakers, and jitter. Halt hosts that block/challenge.\n"
+            "5. **Learn**: close every test with `hackbot_apply_result` (positive/negative/inconclusive + evidence ref). "
+            "Promote only via verify_finding_proof/ProofGate. Coverage gaps are recon debt — never skip silently.\n\n"
+            "Authorized scope only; empty scope = no live tests. Low noise = fewer, slower, justified requests; "
+            "never delete/alter target logs or state, never persist. MCP: enable server `hackbot` "
+            "(`scopeforge-hackbot-mcp`) for the same engine in any MCP client."
+        ),
+    },
 ]
 
 

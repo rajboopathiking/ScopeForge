@@ -2,6 +2,20 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [0.1.31] — 2026-12-12
+
+### Autonomous Hackbot Planner (`hackbot/`, skill + MCP + agent tools)
+- **Attack-Surface Graph & A\* Paths (`hackbot/graph.py`)**: Typed graph (host/service/endpoint/parameter/technology/identity/auth/data) with deterministic node IDs and idempotent ingestion; attack paths to data stores/auth boundaries via A\* with exact reverse-Dijkstra heuristic over −ln(probability) edge costs, so chained scenarios are composed from observations — not a fixed checklist.
+- **Coverage Ledger (`hackbot/coverage.py`)**: Asset × 12-dimension matrix (`discovery`…`observability`) with explicit states; untouched/queued cells surface as recon-debt `coverage_gaps` so assets are never silently "done".
+- **Observation-Driven Hypotheses (`hackbot/planner.py`)**: Hypotheses generated from graph patterns (object-id + auth boundary ⇒ BOLA; authed siblings beside an open endpoint ⇒ auth anomaly; URL-accepting params ⇒ SSRF; dangling CNAME ⇒ takeover; tech+version ⇒ CVE reachability), scored by expected information gain, updated Bayesian-style from falsifiable outcomes (`positive`/`negative`/`inconclusive`), pruned/ruled-out on evidence. Promotion to confirmed findings still requires `verify_finding_proof`/`ProofGate`.
+- **Tool Pickup & Parallel Scheduler (`hackbot/toolpick.py`, `hackbot/scheduler.py`)**: Capability registry over real ScopeForge tools ranked by output-match, cost, egress, and footprint (passive-first, low-noise profiles); parallel execution with AIMD adaptive concurrency, per-host token-bucket pacing, jitter, timeouts, and per-host circuit breakers driven by rolling target-health metrics.
+- **Engine OODA Loop (`hackbot/engine.py`)**: Observe→Orient→Decide→Act orchestration with artifact adapters (`parse_security_artifact` HAR/OpenAPI, `map_attack_surface` routes) and JSON state persistence; the engine itself performs no network I/O — live tests flow through existing gated tools only under authorized live scope.
+- **Surfaces**: LangChain tools `hackbot_ingest_plan` / `hackbot_ingest_tool_result` / `hackbot_apply_result` / `hackbot_status` in `ALL_SUITE_TOOLS` (state in `.scopeforge/hackbot_state.json`); bundled `autonomous-hackbot` skill (repo `skills/` + seeded `DEFAULT_SKILLS` so it ships in the wheel); stdio MCP server `scopeforge-hackbot-mcp` (`hackbot/mcp_server.py`, stdlib-only JSON-RPC) auto-seeded disabled in `MCPBridge` — enable with `/mcp enable hackbot`, or from Claude Code / any MCP client via `claude mcp add scopeforge-hackbot -s user -- scopeforge-hackbot-mcp`.
+- **Tests**: 12 new offline tests (`tests/test_hackbot.py`) covering graph search, coverage, hypothesis generation, Bayesian prune/promote, scheduler circuit breakers, the OODA loop with a fake executor, and an MCP stdio round-trip. Full Python suite: 205 passed.
+
+### Platform/CI Robustness
+- Windows sandbox env passthrough (`SYSTEMROOT`/`WINDIR`/`COMSPEC`/`PATHEXT`/`OS`/`USERPROFILE` in `sandbox.py`), UTF-8 stdio reconfiguration in the engine server, headless-CI tkinter skip in TUI clipboard, and e2e path/launcher fixes.
+
 ## [0.1.30] — 2026-12-07
 
 ### Unified Harness Workflows (`RunStore`, `EvidenceVault`, `ProofGate` & `--resume`)

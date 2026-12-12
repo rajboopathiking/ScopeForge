@@ -1528,6 +1528,12 @@ class Engine:
 
 
 def serve() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     eng = Engine()
     log("info", f"engine start protocol={PROTOCOL_VERSION}")
     incoming: queue.Queue = queue.Queue(maxsize=QUEUE_BOUND)

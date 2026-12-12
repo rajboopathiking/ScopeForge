@@ -24,7 +24,12 @@ class MCPBridge:
         self._ensure_sample_servers()
 
     def _ensure_sample_servers(self):
-        """Add sample security MCP servers (disabled by default) if registry is empty."""
+        """Add sample security MCP servers (disabled by default) if registry is empty.
+
+        The bundled `hackbot` server (ScopeForge's own observation-driven
+        planner, stdio `scopeforge-hackbot-mcp`) is ensured independently so
+        existing installs also get it; enable with `/mcp enable hackbot`.
+        """
         try:
             servers = self.registry.list_servers()
             if not servers:
@@ -36,6 +41,12 @@ class MCPBridge:
                 self.registry.add_server(
                     name="filesystem-mcp",
                     command="npx -y @modelcontextprotocol/server-filesystem /tmp",
+                    version="0.1.0",
+                )
+            if not any(s.get("name") == "hackbot" for s in servers):
+                self.registry.add_server(
+                    name="hackbot",
+                    command="scopeforge-hackbot-mcp",
                     version="0.1.0",
                 )
         except Exception:
