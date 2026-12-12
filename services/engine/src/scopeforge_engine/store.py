@@ -17,13 +17,34 @@ def utcnow() -> str:
 
 
 def resolve_home(explicit: str | Path | None = None) -> Path:
-    """Resolve authoritative `.scopeforge` home directory across CLI, TUI, and engine."""
+    """Resolve authoritative `.scopeforge` home directory across CLI, TUI, and engine.
+
+    Order: explicit arg → $SCOPEFORGE_HOME → nearest ancestor `.scopeforge`
+    directory (project-root discovery, so resume/memory/skills work from any
+    subdirectory of a project) → cwd/.scopeforge. The home directory itself
+    is NOT treated as a project root by the walk (global-store fallback for
+    resume lives in `HarnessSession.select_resume_target`).
+    """
     if explicit is not None:
         return Path(explicit)
     env_home = os.environ.get("SCOPEFORGE_HOME")
     if env_home:
         return Path(env_home)
-    return Path.cwd() / ".scopeforge"
+    cwd = Path.cwd()
+    home = Path.home()
+    # Bounded walk (cwd + 3 ancestors): deep enough for project subdirs,
+    # shallow enough to never latch onto stray stores in shared temp roots.
+    for depth, parent in enumerate([cwd, *cwd.parents]):
+        if depth > 3 or parent == home:
+            break
+        cand = parent / ".scopeforge"
+        # Only a real-looking store counts (avoid stray empty dirs/dir debris
+        # in shared temp ancestors hijacking resolution).
+        if cand.is_dir() and ((cand / "runs").is_dir()
+                              or (cand / "providers.yaml").exists()
+                              or (cand / "mcp.json").exists()):
+            return cand
+    return cwd / ".scopeforge"
 
 
 class StoreError(Exception):

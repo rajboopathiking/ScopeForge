@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.1.2] — 2026-12-12
+
+### Resume From Anywhere + Post-Write Verification
+- **Store discovery (`store.resolve_home`)**: state root is no longer cwd-only. Resolution walks cwd + up to 3 ancestors (stopping at `$HOME`) for a real-looking `.scopeforge` store (`runs/` or `providers.yaml`/`mcp.json`), so `--resume`, memory (wiki/RAG), skills, and fork snapshots work from any project subdirectory instead of silently starting empty in each new folder.
+- **Global resume fallback (`session.select_resume_target`)**: when the project store has no matching run (or no runs at all), resume falls back to the global `~/.scopeforge` store and switches to it — `--resume` and explicit run IDs now work from any directory, not just where the session was created.
+- **Post-write verification (`sec_tools/code_tools.py`)**: `edit_file` and completed `write_file` calls now run compile + import-smoke subprocess checks on `.py` files and append a `verification` verdict to the tool result. Import-time API hallucinations (nonexistent framework methods/classes) fail loud in the same turn with the traceback, instead of passing as "finished and tested". Timeout during import is reported as inconclusive, never silent-ok.
+- **Tests**: 6 new tests (`tests/test_resume_verify.py`) — ancestor discovery, fresh-dir default, global fallback (latest + explicit ID), verification catching import hallucinations, compile-stage errors, and clean files.
+
 ## [1.1.1] — 2026-12-12
 
 ### Fork-Context Subagents (`agents/graph.py`)
