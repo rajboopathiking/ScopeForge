@@ -10,6 +10,7 @@ from .artifact_tools import (
 from .code_tools import (
     ALL_CODE_TOOLS,
     append_file,
+    ask_user_question,
     bash_cli,
     capture_screenshot,
     edit_file,
@@ -78,6 +79,7 @@ __all__ = [
     "map_attack_surface",
     "trace_code_symbols",
     "bash_cli",
+    "ask_user_question",
     "capture_screenshot",
     "google_web_search",
     "view_file",

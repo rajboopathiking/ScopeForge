@@ -796,6 +796,65 @@ def bash_background_kill(task_id: str) -> str:
 
 
 @tool
+def ask_user_question(question: str, options: str = "") -> str:
+    """Ask the human operator a clarifying question and wait for their answer.
+    Use when a decision materially changes the work (scope target, actor choice, destructive path)
+    and guessing would be unsafe or wasteful. Prefer it over stalling or inventing assumptions.
+    Args:
+        question: The question to ask the operator.
+        options: JSON array string of choices, e.g. '["api.example.com", "staging.example.com"]'
+                 or '[{"label": "Scan staging", "description": "safe lab target"}]'. Empty = free-text answer.
+    Returns JSON: {"answered": true, "answer": ..., "index": ...} or answered=false when no user channel exists.
+    """
+    q = (question or "").strip()
+    if not q:
+        return json.dumps({"error": "question must not be empty", "answered": False})
+    opts: List[Dict[str, Any]] = []
+    raw = (options or "").strip()
+    if raw:
+        parsed = None
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = [o.strip() for o in raw.split(",") if o.strip()]
+        if isinstance(parsed, list):
+            for o in parsed:
+                if isinstance(o, dict):
+                    label = str(o.get("label") or o.get("value") or "").strip()
+                    if label:
+                        opts.append({"label": label, "description": str(o.get("description") or "")})
+                elif str(o).strip():
+                    opts.append({"label": str(o).strip(), "description": ""})
+    ctx = get_security_context()
+    cb = getattr(ctx, "question_callback", None) if ctx is not None else None
+    if cb is None:
+        return json.dumps({
+            "answered": False, "answer": None, "question": q, "options": opts,
+            "note": "No interactive user channel available in this run. Choose the safest "
+                    "reasonable default, state the assumption explicitly, and continue.",
+        }, indent=2)
+    try:
+        ans = cb({"question": q, "options": opts})
+    except Exception as exc:
+        return json.dumps({"answered": False, "answer": None, "question": q,
+                           "error": f"question callback failed: {exc}"[:300]}, indent=2)
+    label, index = "", None
+    if isinstance(ans, dict):
+        label = str(ans.get("answer") or ans.get("label") or ans.get("text") or "").strip()
+        if isinstance(ans.get("index"), int):
+            index = ans["index"]
+    elif ans is not None:
+        label = str(ans).strip()
+    if label and index is None:
+        for i, o in enumerate(opts):
+            if o["label"] == label:
+                index = i
+                break
+    return json.dumps({"answered": bool(label), "answer": label or None,
+                       "index": index, "question": q}, indent=2)
+
+
+@tool
 def google_web_search(query: str, max_results: int = 5) -> str:
     """Search Google and the web for live technical documentation, code, CVEs, or general info.
     Args:
@@ -1013,6 +1072,7 @@ ALL_CODE_TOOLS = [
     bash_background_run,
     bash_background_status,
     bash_background_kill,
+    ask_user_question,
     google_web_search,
     capture_screenshot,
 ]
