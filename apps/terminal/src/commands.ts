@@ -196,7 +196,8 @@ usage: scopeforge [--json] [--no-color] [--home DIR] <command> [args]
   export RUN_ID [--include-originals]
   program import POLICY_FILE [--run ID]
   scope show --run ID | validate HOST_OR_URL [--run ID]
-  mcp add NAME COMMAND | list | enable NAME | disable NAME
+  mcp add NAME COMMAND | list | enable NAME | disable NAME | health | tools
+  skills list
   tool list | invoke --name N --executable PATH --args A [--target-url U]
 
 exit codes: 0 ok · 1 fail · 2 usage/config · 3 not implemented (phase noted)
@@ -243,6 +244,7 @@ export async function runCli(argv: string[], ctx: CliContext): Promise<number> {
     if (cmd === "program" && sub === "import") return await cmdProgramImport(ctx, p, home);
     if (cmd === "scope") return await cmdScope(ctx, p, home, sub);
     if (cmd === "mcp") return await cmdMcp(ctx, p, home, sub);
+    if (cmd === "skills" || cmd === "skill") return await cmdSkills(ctx, p, home);
     if (cmd === "tool") return await cmdTool(ctx, p, home, sub);
     if (cmd === "har" && sub === "import") return await cmdHarImport(ctx, p, home, "har");
     if (cmd === "burp" && sub === "import") return await cmdHarImport(ctx, p, home, "burp");
@@ -683,10 +685,37 @@ async function cmdMcp(ctx: CliContext, p: Parsed, home: string, sub: string | un
       emit(ctx, p, { ok: true, ...res }, [`mcp ${sub}: ${name}`]);
       return EXIT.OK;
     }
+    if (sub === "health") {
+      const res = await withEngine(ctx, home, (e) => e.request("mcp.health" as const, {})) as { servers: { name: string; enabled: boolean; tools: number | null; error: string }[] };
+      const lines = res.servers.length === 0
+        ? ["(no mcp servers)"]
+        : res.servers.map((s) => `${s.name} [${s.enabled ? "enabled" : "disabled"}]${s.tools !== null ? ` ${s.tools} tools` : ""}${s.error ? ` error: ${s.error}` : ""}`);
+      emit(ctx, p, { ok: true, ...res }, lines);
+      return EXIT.OK;
+    }
+    if (sub === "tools") {
+      const res = await withEngine(ctx, home, (e) => e.request("mcp.tools" as const, {})) as { tools: { name: string; description: string }[] };
+      emit(ctx, p, { ok: true, ...res }, res.tools.length === 0 ? ["(no MCP tools discovered — enable a server first)"] : res.tools.map((t) => `${t.name}`));
+      return EXIT.OK;
+    }
   } catch (err) {
     return fail(ctx, p, EXIT.FAIL, (err as Error).message);
   }
-  return fail(ctx, p, EXIT.USAGE, `unknown mcp subcommand '${sub ?? ""}' (add|list|enable|disable|remove)`);
+  return fail(ctx, p, EXIT.USAGE, `unknown mcp subcommand '${sub ?? ""}' (add|list|enable|disable|remove|health|tools)`);
+}
+
+async function cmdSkills(ctx: CliContext, p: Parsed, home: string): Promise<number> {
+  ensureHome(home);
+  try {
+    const res = await withEngine(ctx, home, (e) => e.request("skills.list" as const, {})) as { skills: { name: string; description: string; triggers: string[]; active: boolean }[] };
+    const lines = res.skills.length === 0
+      ? ["(no skills discovered)"]
+      : res.skills.map((s) => `${s.name}${s.active ? " [active]" : ""} — ${s.description}`);
+    emit(ctx, p, { ok: true, ...res }, lines);
+    return EXIT.OK;
+  } catch (err) {
+    return fail(ctx, p, EXIT.FAIL, (err as Error).message);
+  }
 }
 
 async function cmdTool(ctx: CliContext, p: Parsed, home: string, sub: string | undefined): Promise<number> {

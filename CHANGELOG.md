@@ -2,6 +2,20 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.0.0] — 2026-12-12
+
+### Stable Release: Full Claude Code Parity Sprint
+Closes the top of `docs/claude-code-gap-analysis.md`. **230 Python + 38 TS unit tests green locally and in CI.**
+
+- **Auto-mode LLM classifier (`middleware/approval.py`, `agents/graph.py`)**: `permission_mode="auto"` consults an operator-configured classifier (`SCOPEFORGE_AUTO_CLASSIFIER=1`, optional `SCOPEFORGE_CLASSIFIER_MODEL`) for non-hard-gated calls that would otherwise prompt. Hard gates (`SENSITIVE_TOOLS`, `mcp_*`, destructive/network shell) are never classifier-approved; errors/timeouts/garbage verdicts fail closed to the human approval flow; allow/deny verdicts cache per tool+args hash; scoped allow rules still win on "ask".
+- **`/rewind` checkpoints (`rewind.py`, `sec_tools/code_tools.py`, CLI/TUI)**: every `edit_file`/`write_file`/`append_file` snapshots prior bytes (content-addressed blobs + JSONL manifest under `.scopeforge/rewinds/`). `/rewind [list|<batch_id>]` restores a whole batch atomically (created-by-agent files deleted); CLI + TUI parity.
+- **Worktree isolation (`sec_tools/worktree_tools.py`, `agents/graph.py`)**: `worktree_create/list/remove/diff` tools manage `.scopeforge/worktrees/<name>` on `sf/<name>` branches; `invoke_subagent(..., worktree_name=)` and `spawn_subagents` per-task `worktree` run subagents with a copied `SecurityRuntimeContext` whose workspace is the worktree — parallel agents can't collide on files.
+- **Background bash + Monitor (`sec_tools/code_tools.py`)**: `bash_background_run` (non-blocking, sandboxed like `bash_cli`, log-file output, hard timeout), `bash_background_status` (poll one/all with output tail), `bash_background_kill` (process-group kill). For long scans/builds/servers.
+- **MCP depth (`mcp.py`, `mcp_bridge.py`, `agents/graph.py`)**: client gains `resources/list|read`, `prompts/list|get`, `tasks/get|result|cancel` over persistent stdio sessions; server notifications are captured (bounded) and `tools/list_changed` auto-refreshes discovery; exposed to agents as `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt`, `mcp_task_action`.
+- **Hackbot MCP persistence (`hackbot/mcp_server.py`)**: engine state loads/saves `<workspace>/.scopeforge/hackbot_state.json` (same file as native tools; `SCOPEFORGE_HACKBOT_STATE` override) — survives server restarts in Claude Code too.
+- **RPC/TS parity (`protocol.json`, `server.py`, `apps/terminal`)**: new methods `mcp.health`, `mcp.tools`, `skills.list` (protocol regenerated, drift check green); TS terminal gains `mcp health`, `mcp tools`, and `skills` commands.
+- **Tests**: 12 new offline tests (`tests/test_stable_1_0.py`) covering classifier semantics, background lifecycle, rewind round-trips via `edit_file`, worktree isolation on a temp git repo, MCP depth against a stub stdio server, RPC handlers, and hackbot state persistence across MCP restarts.
+
 ## [0.1.33] — 2026-12-12
 
 ### Claude Code Gap Closure: Tier-0 Honesty Fixes + Lifecycle Hooks

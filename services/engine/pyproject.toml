@@ -1,6 +1,6 @@
 [project]
 name = "scopeforge"
-version = "0.1.33"
+version = "1.0.0"
 description = "ScopeForge — Fail-Closed Cybersecurity Agent Harness & Autonomous Coding CLI/TUI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,7 +22,7 @@ keywords = [
     "security-automation",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",

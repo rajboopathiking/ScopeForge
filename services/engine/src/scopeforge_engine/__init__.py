@@ -7,7 +7,7 @@ import warnings as _warnings
 _os.environ.setdefault("PYDANTIC_DISABLE_PLUGINS", "__all__")
 _warnings.filterwarnings("ignore", message=r".*Pydantic plugin.*", category=UserWarning)
 
-__version__ = "0.1.33"
+__version__ = "1.0.0"
 
 # Defensive compatibility guard: Some environments have buggy Cython (e.g. 3.2.x)
 # that crashes on SQLAlchemy's cython.declare(cython.const[cython.int], 1).

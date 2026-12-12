@@ -64,18 +64,54 @@ TOOLS = [
 _engine = HackbotEngine()
 
 
+def _state_path():
+    import os
+    from pathlib import Path
+
+    env = os.environ.get("SCOPEFORGE_HACKBOT_STATE", "").strip()
+    if env:
+        return Path(env)
+    return Path.cwd() / ".scopeforge" / "hackbot_state.json"
+
+
+def _load_persisted() -> None:
+    """Restore engine state from disk (same file native hackbot tools use)."""
+    global _engine
+    try:
+        p = _state_path()
+        if p.exists():
+            _engine = HackbotEngine.from_dict(json.loads(p.read_text(encoding="utf-8")))
+    except Exception:
+        pass  # corrupt/absent state → fresh engine, never crash the server
+
+
+def _save_persisted() -> None:
+    try:
+        p = _state_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(_engine.to_dict()), encoding="utf-8")
+    except Exception:
+        pass
+
+
+_load_persisted()
+
+
 def _call_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     if name == "hackbot_ingest_plan":
         if arguments.get("allow_active") is not None:
             _engine.profile["allow_active"] = bool(arguments["allow_active"])
         _engine.ingest(list(arguments.get("observations") or []))
+        _save_persisted()
         return {"plan": _engine.plan(limit=15), **_engine.status()}
     if name == "hackbot_next_actions":
         return {"actions": _engine.plan(limit=int(arguments.get("limit") or 10))}
     if name == "hackbot_apply_result":
-        return _engine.apply_result(str(arguments.get("hypothesis_id", "")),
-                                     str(arguments.get("signal", "inconclusive")),
-                                     str(arguments.get("evidence_ref", "")))
+        result = _engine.apply_result(str(arguments.get("hypothesis_id", "")),
+                                       str(arguments.get("signal", "inconclusive")),
+                                       str(arguments.get("evidence_ref", "")))
+        _save_persisted()
+        return result
     if name == "hackbot_status":
         return _engine.status()
     raise ValueError(f"unknown tool {name!r}")
