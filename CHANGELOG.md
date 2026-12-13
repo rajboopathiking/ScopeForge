@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.7.1] — 2026-12-13
+
+### Fix Bundle: Plan-Mode Fast-Fail, Header-Aware Budget, Toolchain Caches
+- **Plan-mode network fast-fail** (`sec_tools/code_tools.py`): install/download-shaped commands (`npm/pnpm/yarn/bun install|add|ci`, `pip install`, `uv pip|add|sync`, `curl`, `wget`, `git clone|pull|fetch`) in non-live modes now return an instant, explainable error ("switch to live mode first") in both `bash_cli` and `bash_background_run`, instead of hanging on sandbox-denied network until the 120–180s bash timeout (run_0008/1.7.0 traces: npm retries dropped connections). Supervisor prompt rule 16: escalate to live before installs; run long installs via `bash_background_run` + poll.
+- **Header-aware compaction budget** (`agents/graph.py`): the token budget is now a *history* allowance — compaction triggers when estimated history tokens (total − fixed system-header estimate) exceed the budget. A large fixed prompt/tool catalog (measured ~15k tokens for the supervisor, more with MCP tools) can no longer by itself retrigger per-iteration compaction; the 96-message backstop falls back to count compaction when estimated tokens are under budget.
+- **Seatbelt toolchain caches** (`sandbox.py`): macOS writable allowlist gains `~/.cargo`, `~/.rustup`, `~/Library/pnpm/store`, `~/.local/share/pnpm`, `~/go/pkg/mod`, `~/go/bin`, `~/.m2`, `~/.gradle`, `~/Library/Caches/go-build` — cargo/pnpm/go/maven/gradle builds previously got EPERM inside the sandbox even in live mode.
+- **Tests**: 5 new tests (`test_plan_network.py`, huge-header compaction case). 314 Python + 48 TypeScript green.
+
 ## [1.7.0] — 2026-12-13
 
 ### Persistent Task Ledger (Senior-Dev Plan Tracking)
