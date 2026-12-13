@@ -2,6 +2,12 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.7.0] — 2026-12-13
+
+### Persistent Task Ledger (Senior-Dev Plan Tracking)
+- **Task ledger on RunStore** (`task_ledger.py`, `agents/graph.py`): ordered tasks (`pending`/`in_progress`/`completed`/`blocked`) persist to additive `tasks.json` in each run directory via atomic writes. New `todo_write`/`todo_read` orchestrator tools instruct plan-first workflow (create tasks before executing, exactly one `in_progress`, mark `completed` only after verification, `blocked` with a note when stuck); errors are fail-soft JSON (including the no-active-run case). The ledger summary is injected into every turn's engagement state, so progress survives compaction and resume instead of being re-derived — and re-explored — from chat history (the `run_0008` failure mode: 20M tokens re-listing/re-reading with no progress memory).
+- **Tests**: 5 new tests (`test_task_ledger.py`) — persistence/order/update, invalid-input rejection, corrupt-file tolerance, tool round-trip + summary injection, no-active-run errors. 309 Python + 48 TypeScript green.
+
 ## [1.6.0] — 2026-12-13
 
 ### Token-Aware Context Compaction
