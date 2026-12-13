@@ -903,10 +903,12 @@ def _estimate_messages_tokens(messages: List[BaseMessage]) -> int:
 
 
 def _resolve_context_token_budget() -> int:
-    """Compaction trigger budget (estimated input tokens for the full prompt).
+    """History-token allowance beyond the fixed prompt header.
 
-    Default 32000 — comfortably above fixed prompt/tool-catalog overhead
-    (~3-6k) so compaction fires only when history genuinely grows.
+    Compaction triggers when estimated *history* tokens (total minus the
+    leading system-message estimate) exceed this budget — so a large fixed
+    prompt/tool catalog (measured ~15k tokens for the supervisor) can never
+    by itself cause per-iteration compaction. Default 32000.
     ``SCOPEFORGE_CONTEXT_TOKEN_BUDGET`` overrides; invalid values fall back
     to the default. Floor 4000 keeps a sane minimum tail.
     """
@@ -2403,12 +2405,13 @@ class MultiAgentSecOpsOrchestrator:
     ) -> List[BaseMessage]:
         """Structured LLM compaction when live; falls back cleanly to digest compaction.
 
-        Token-aware by default: nothing happens until estimated prompt
-        tokens exceed ``token_budget`` (env-resolved, default 32000) or a
-        96-message backstop trips — so long turns no longer pay an LLM
-        summary call on nearly every iteration. An explicit non-default
-        ``max_messages`` keeps the legacy message-count behavior for
-        existing callers/tests.
+        Token-aware by default: nothing happens until estimated *history*
+        tokens (total minus the fixed system-header estimate) exceed
+        ``token_budget`` (env-resolved, default 32000) or a 96-message
+        backstop trips — so long turns no longer pay an LLM summary call
+        on nearly every iteration, and a large fixed prompt/catalog alone
+        can never trigger it. An explicit non-default ``max_messages``
+        keeps the legacy message-count behavior for existing callers/tests.
         """
         if max_messages != 24:
             # Legacy explicit-count caller: preserve exact prior semantics.
@@ -2417,9 +2420,19 @@ class MultiAgentSecOpsOrchestrator:
             compacted = _compact_context(messages, max_messages=max_messages)
         else:
             budget = token_budget if token_budget is not None else _resolve_context_token_budget()
-            if _estimate_messages_tokens(messages) <= budget and len(messages) <= 96:
+            header_tokens = (
+                _estimate_message_tokens(messages[0])
+                if messages and isinstance(messages[0], SystemMessage)
+                else 0
+            )
+            history_tokens = _estimate_messages_tokens(messages) - header_tokens
+            if history_tokens <= budget and len(messages) <= 96:
                 return messages
             compacted = _compact_context_token_aware(messages, budget)
+            if len(compacted) == len(messages) and len(messages) > 96:
+                # Backstop tripped on count alone (tiny messages under the
+                # token budget): fall back to message-count compaction.
+                compacted = _compact_context(messages, max_messages=24)
         if is_mock or len(compacted) == len(messages):
             return compacted
 
@@ -3554,7 +3567,11 @@ class MultiAgentSecOpsOrchestrator:
                 "15. FINISH THE REQUESTED WORK: never end the turn with a status summary while requested build/fix "
                 "steps remain unfinished — keep making tool calls until the work is implemented and verified "
                 "(build/test/probe), and only then give the final answer. Re-verifying an unchanged result "
-                "(same build/probe outcome already obtained) counts as finished — conclude instead of repeating it.\n\n"
+                "(same build/probe outcome already obtained) counts as finished — conclude instead of repeating it.\n"
+                "16. PACKAGE INSTALLS: installs/downloads need live mode — the sandbox denies network in plan/"
+                "artifacts modes and installs hang until timeout there. Escalate with set_execution_mode "
+                "mode='live' BEFORE installing, then run long installs via bash_background_run and poll "
+                "bash_background_status instead of blocking bash_cli.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())

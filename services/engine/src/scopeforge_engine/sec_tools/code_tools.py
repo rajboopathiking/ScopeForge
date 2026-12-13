@@ -575,6 +575,37 @@ def git_commit_tool(message: str) -> str:
         return json.dumps({"error": f"git commit failed: {e}"})
 
 
+_PLAN_NETWORK_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|add|ci)\b"
+    r"|\bpip3?\s+install\b"
+    r"|\buv\s+(?:pip\s+install|add|sync)\b"
+    r"|\bcurl\b|\bwget\b"
+    r"|\bgit\s+(?:clone|pull|fetch)\b"
+)
+
+
+def _plan_network_fast_fail(command: str, allow_network: bool) -> str | None:
+    """Instant, explainable failure for installs/downloads in non-live mode.
+
+    In plan/artifacts modes the sandbox denies network, so these commands
+    do not fail fast — package managers retry dropped connections until
+    the bash timeout (observed: 120s/180s hangs in run_0008). Detect them
+    up front and tell the model to escalate to live mode instead.
+    """
+    if allow_network or not _PLAN_NETWORK_RE.search(command or ""):
+        return None
+    return json.dumps({
+        "error": (
+            "Network denied in plan mode: package installs/downloads cannot run "
+            "under the sandbox in plan/artifacts modes (zero network egress). "
+            "Switch to live mode first (set_execution_mode mode='live' or /mode live), "
+            "then retry — long installs should use bash_background_run + poll."
+        ),
+        "command": command,
+        "success": False,
+    }, indent=2)
+
+
 @tool
 def bash_cli(command: str, timeout: int = 120, output_file: Optional[str] = None) -> str:
     """Execute a bash / terminal command in the workspace directory.
@@ -595,6 +626,9 @@ def bash_cli(command: str, timeout: int = 120, output_file: Optional[str] = None
     try:
         ctx = get_security_context()
         allow_network = bool(ctx is None or ctx.mode == "live")
+        _fast_fail = _plan_network_fast_fail(command, allow_network)
+        if _fast_fail:
+            return _fast_fail
         workspace = ctx.workspace if ctx else Path.cwd()
         env = clean_env(
             {
@@ -805,6 +839,9 @@ def bash_background_run(command: str, timeout_s: int = 3600) -> str:
     try:
         ctx = get_security_context()
         allow_network = bool(ctx is None or ctx.mode == "live")
+        _fast_fail = _plan_network_fast_fail(command, allow_network)
+        if _fast_fail:
+            return _fast_fail
         workspace = ctx.workspace if ctx else Path.cwd()
         env = clean_env({"CI": "true"}, preserve_workspace_env=True)
         shell_argv, profile_path = wrap_command(

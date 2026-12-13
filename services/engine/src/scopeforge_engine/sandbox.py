@@ -185,6 +185,17 @@ def _seatbelt_profile(workspace: Path, writable_paths: list[Path], allow_network
         f'  (subpath "{home}/.npm-cache")\n'
         f'  (subpath "{home}/.npm")\n'
         f'  (subpath "{home}/.cache")\n'
+        # Toolchain package caches (cargo/pnpm/go/maven/gradle builds write
+        # here even when the project itself lives in the workspace).
+        f'  (subpath "{home}/.cargo")\n'
+        f'  (subpath "{home}/.rustup")\n'
+        f'  (subpath "{home}/Library/pnpm/store")\n'
+        f'  (subpath "{home}/.local/share/pnpm")\n'
+        f'  (subpath "{home}/go/pkg/mod")\n'
+        f'  (subpath "{home}/go/bin")\n'
+        f'  (subpath "{home}/.m2")\n'
+        f'  (subpath "{home}/.gradle")\n'
+        f'  (subpath "{home}/Library/Caches/go-build")\n'
         f'  (subpath "{home}/Library/Caches/ms-playwright")\n'
         f'  (subpath "{home}/Library/Caches/pip")\n'
         '  (literal "/dev/null")\n'

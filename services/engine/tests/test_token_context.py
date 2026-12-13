@@ -144,6 +144,23 @@ async def test_over_budget_mock_fallback_digest_without_llm_call(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_huge_fixed_header_alone_never_triggers_compaction(tmp_path):
+    """Budget is a *history* allowance: a giant system prompt must not cause
+    per-iteration compaction when history itself is small."""
+    orch = _orch(tmp_path)
+    model = CountingModel()
+    msgs = [SystemMessage(content="s" * 200_000)]  # ~66k estimated tokens of fixed header
+    for i in range(6):
+        msgs.append(HumanMessage(content=f"step {i}"))
+        msgs.append(AIMessage(content=f"done {i}"))
+
+    result = await orch._compact_messages_with_llm(model, msgs, is_mock=False)
+
+    assert result is msgs
+    assert model.ainvoke_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_explicit_legacy_max_messages_still_compacts_by_count(tmp_path):
     orch = _orch(tmp_path)
     model = CountingModel()
