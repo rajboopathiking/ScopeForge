@@ -319,6 +319,7 @@ class ScopeForgeSlashCompleter(Completer):
         ("/bundle", "Export redacted RunStore archive (.tar.gz)"),
         ("/doctor", "Run system diagnostics, environment, and connectivity checks"),
         ("/compact", "Compact conversation context to preserve token budget"),
+        ("/thinking", "Show or hide the model reasoning (thinking) stream"),
         ("/cost", "Display session token usage and estimated cost"),
         ("/wiki", "Search or inspect security wiki knowledge memory"),
         ("/rag", "Query LlamaIndex security vector knowledge base"),
@@ -366,6 +367,7 @@ class ScopeForgeCLI:
         self.chat_history: List[BaseMessage] = []
         self.session_findings: List[Dict[str, Any]] = []
         self.pending_agent: Optional[str] = None
+        self.show_thinking = True  # render model reasoning when providers expose it
         self._current_task: Optional[asyncio.Task] = None
         self.store_root = resolve_home(store_root)
         self.session_mgr = HarnessSession(store_root=self.store_root, run_id=run_id)
@@ -697,6 +699,28 @@ class ScopeForgeCLI:
         suppression_buffer = ""
         live_markdown: Optional[Live] = None
         prose_buffer = ""
+        thinking_open = False
+
+        def _close_thinking():
+            nonlocal thinking_open
+            if thinking_open:
+                self.console.print()
+                thinking_open = False
+
+        def _on_thinking(agent: str, chunk: str):
+            nonlocal thinking_open
+            if not self.show_thinking or not chunk:
+                return
+            if not thinking_open:
+                if live_markdown is not None:
+                    try:
+                        live_markdown.stop()
+                    except Exception:
+                        pass
+                self.console.print()
+                self.console.print("[dim magenta]🧠 Thinking[/] [dim](model reasoning — hidden with /thinking off)[/]")
+                thinking_open = True
+            self.console.print(chunk, style="dim italic", end="", highlight=False, markup=False, soft_wrap=True)
 
         # Tags that should NEVER leak to terminal stdout during text streaming
         SUPPRESS_TAG_PREFIXES = (
@@ -736,6 +760,22 @@ class ScopeForgeCLI:
                 try:
                     data = json.loads(chunk)
                     evt_type = data.get("__type__")
+                    _close_thinking()
+
+                    if evt_type == "decision":
+                        tools = data.get("tools") or []
+                        intent = str(data.get("intent") or "").strip()
+                        dec_agent = str(data.get("agent") or agent).capitalize()
+                        call_word = "call" if len(tools) == 1 else "calls"
+                        line = (
+                            f"[dim cyan]◆ Decision[/] [dim]· {rich_escape(dec_agent)} · "
+                            f"{len(tools)} {call_word} → {rich_escape(', '.join(tools))}[/]"
+                        )
+                        if intent:
+                            line += f" [dim italic]— “{rich_escape(intent)}”[/]"
+                        self.console.print()
+                        self.console.print(line)
+                        return
 
                     if evt_type == "tool_call":
                         current_tool = data.get("name", "")
@@ -839,6 +879,7 @@ class ScopeForgeCLI:
                     return
 
             # Stream clean LLM text chunk directly with rich Markdown rendering
+            _close_thinking()
             streamed_chars += len(chunk)
             if self.console.is_terminal:
                 prose_buffer += chunk
@@ -861,9 +902,11 @@ class ScopeForgeCLI:
                 history=self.chat_history,
                 forced_agent=forced,
                 on_token=_on_token,
+                on_thinking=_on_thinking,
                 max_iterations=self.max_iterations,
                 run_id=self.run_id,
             )
+            _close_thinking()
 
             if isinstance(state, dict) and state.get("run_id"):
                 self.run_id = state["run_id"]
@@ -1145,6 +1188,20 @@ class ScopeForgeCLI:
                 suffix = " (checkpoint saved to RunStore)" if self.run_id else ""
                 self.console.print(f"[dim green]✓ Context compacted from {old_len} to {len(self.chat_history)} messages{suffix}.[/dim green]")
 
+        elif cmd == "/thinking":
+            arg = (args[0].lower() if args else "toggle")
+            if arg in ("on", "show", "true", "1"):
+                self.show_thinking = True
+            elif arg in ("off", "hide", "false", "0"):
+                self.show_thinking = False
+            else:
+                self.show_thinking = not self.show_thinking
+            state = "[bold green]ON[/]" if self.show_thinking else "[bold yellow]OFF[/]"
+            self.console.print(
+                f"[dim green]✓ Model thinking stream:[/] {state} "
+                "[dim](providers that expose reasoning stream it dim/italic before each decision)[/dim]"
+            )
+
         elif cmd == "/cost":
             self._show_cost()
 
@@ -1384,6 +1441,7 @@ class ScopeForgeCLI:
         table.add_row("/report [case <id>]", "Reporting", "Build closeout summary or ProofGate-validated report")
         table.add_row("/bundle", "Export", "Create secret-scanned portable .tar.gz run archive")
         table.add_row("/compact", "Context", "Compact conversation context to preserve token budget")
+        table.add_row("/thinking [on|off]", "Reasoning", "Show/hide the model thinking stream (dim, before decisions)")
         table.add_row("/cost", "Metrics", "Display session token usage and estimated cost")
         table.add_row("/skill [list|activate|deactivate|reload|install]", "Skills", "Manage agent skills (SKILL.md)")
         table.add_row("/tools", "Tools", "List callable built-in + discovered MCP tools")

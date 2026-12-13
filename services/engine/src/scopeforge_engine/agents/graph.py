@@ -19,6 +19,11 @@ from langgraph.graph import END, START, StateGraph
 _stream_callback_var: contextvars.ContextVar[Optional[Callable[[str, str], None]]] = contextvars.ContextVar(
     "_stream_callback_var", default=None
 )
+# Optional "thinking" stream: model reasoning tokens (separate from the
+# visible answer stream). CLI/TUI render it dim/italic; None = not rendered.
+_thinking_callback_var: contextvars.ContextVar[Optional[Callable[[str, str], None]]] = contextvars.ContextVar(
+    "_thinking_callback_var", default=None
+)
 
 
 def _extract_chunk_text(chunk_content: Any) -> str:
@@ -35,6 +40,36 @@ def _extract_chunk_text(chunk_content: Any) -> str:
                 parts.append(str(p.get("text") or p.get("content") or ""))
         return "".join(parts)
     return str(chunk_content)
+
+
+def _extract_chunk_reasoning(chunk: Any) -> str:
+    """Extract model reasoning/thinking text from a streamed chunk or message.
+
+    Covers Anthropic extended-thinking blocks (``{"type": "thinking"}`` in
+    content lists) and OpenAI/OpenRouter/DeepSeek-style reasoning fields in
+    ``additional_kwargs`` / ``response_metadata``. Returns "" when the model
+    exposes no reasoning — rendering simply stays off for that provider.
+    """
+    content = getattr(chunk, "content", None)
+    if isinstance(content, list):
+        parts = []
+        for p in content:
+            if isinstance(p, dict) and p.get("type") in ("thinking", "reasoning"):
+                t = p.get("thinking") or p.get("text") or p.get("reasoning") or ""
+                if t:
+                    parts.append(str(t))
+        if parts:
+            return "".join(parts)
+    for holder in (
+        getattr(chunk, "additional_kwargs", None),
+        getattr(chunk, "response_metadata", None),
+    ):
+        if isinstance(holder, dict):
+            for k in ("reasoning_content", "reasoning"):
+                v = holder.get(k)
+                if isinstance(v, str) and v:
+                    return v
+    return ""
 
 
 def _format_tools_prompt_catalog(tools: List[Any]) -> str:
@@ -2264,6 +2299,7 @@ class MultiAgentSecOpsOrchestrator:
         state: AgentState,
         max_iterations: int = 25,
         response_prefix: str = "",
+        on_thinking: Optional[Callable[[str, str], None]] = None,
     ) -> Dict[str, Any]:
         """Runs the autonomous ReAct (Reasoning -> Action -> Observation -> Synthesis) agent loop.
 
@@ -2305,6 +2341,8 @@ class MultiAgentSecOpsOrchestrator:
             {"agent": agent_name.capitalize(), "local_only": local_only},
         )
         cb = _stream_callback_var.get()
+        tcb = on_thinking or _thinking_callback_var.get()
+        streamed_reasoning_chars = 0
         total_usage = {"input_tokens": 0, "output_tokens": 0}
         slice_size = max(1, int(max_iterations or 25))
         ceiling = _resolve_turn_ceiling(slice_size)
@@ -2397,6 +2435,10 @@ class MultiAgentSecOpsOrchestrator:
                     try:
                         async for chunk in model_to_call.astream(current_msgs):
                             full_chunks.append(chunk)
+                            _rtxt = _extract_chunk_reasoning(chunk)
+                            if _rtxt and tcb:
+                                streamed_reasoning_chars += len(_rtxt)
+                                tcb(agent_name.lower(), _rtxt)
                             txt = _extract_chunk_text(getattr(chunk, "content", ""))
                             if txt:
                                 accumulated_stream += txt
@@ -2425,6 +2467,10 @@ class MultiAgentSecOpsOrchestrator:
                     try:
                         async for chunk in chat_model.astream(attempt_msgs):
                             full_chunks.append(chunk)
+                            _rtxt = _extract_chunk_reasoning(chunk)
+                            if _rtxt and tcb:
+                                streamed_reasoning_chars += len(_rtxt)
+                                tcb(agent_name.lower(), _rtxt)
                             txt = _extract_chunk_text(getattr(chunk, "content", ""))
                             if txt:
                                 accumulated_stream += txt
@@ -2539,6 +2585,14 @@ class MultiAgentSecOpsOrchestrator:
                 extracted_content = _extract_chunk_text(getattr(iter_resp, "content", ""))
                 if extracted_content:
                     iter_resp.content = extracted_content
+                # Providers that attach reasoning only to the aggregated
+                # message (non-streaming): surface it once if streaming
+                # didn't already deliver reason deltas.
+                if tcb and streamed_reasoning_chars == 0:
+                    _final_reason = _extract_chunk_reasoning(iter_resp)
+                    if _final_reason:
+                        streamed_reasoning_chars += len(_final_reason)
+                        tcb(agent_name.lower(), _final_reason)
 
                 tool_calls = _extract_tool_calls(iter_resp, tool_map)
                 if not tool_calls:
@@ -2655,7 +2709,25 @@ class MultiAgentSecOpsOrchestrator:
                             tc_args = {}
                     tc_id = tc.get("id") or f"call_{tc_name}_{iteration}"
                     parsed_calls.append((tc_name, tc_args, tc_id))
-                    if cb:
+
+                # ── Decision event: what the agent decided to do this step ────────
+                # Machine-derived (tool names + the model's own last visible
+                # line as intent). Rendered one-line by CLI/TUI.
+                if cb and parsed_calls:
+                    _intent = ""
+                    _vis = _clean_tool_call_text(extracted_content or "").strip()
+                    _lines = [l.strip() for l in _vis.splitlines() if l.strip()]
+                    if _lines:
+                        _intent = _lines[-1][:180]
+                    cb(agent_name.lower(), json.dumps({
+                        "__type__": "decision",
+                        "agent": agent_name,
+                        "iteration": iteration,
+                        "tools": [c[0] for c in parsed_calls],
+                        "intent": _intent,
+                    }))
+                if cb:
+                    for tc_name, tc_args, _tc_id in parsed_calls:
                         cb(agent_name.lower(), json.dumps({"__type__": "tool_call", "name": tc_name, "args": tc_args}))
 
                 # ── Loop guard (Step 2): identical tool+args repeats ──────────────────
@@ -2832,6 +2904,9 @@ class MultiAgentSecOpsOrchestrator:
                 except Exception:
                     reason_text = ""
                 if reason_text:
+                    if tcb and streamed_reasoning_chars == 0:
+                        streamed_reasoning_chars += len(reason_text)
+                        tcb(agent_name.lower(), reason_text)
                     response = AIMessage(content=reason_text[:4000])
                 else:
                     last_msg_txt = str(state["messages"][-1].content) if state.get("messages") else ""
@@ -3997,6 +4072,7 @@ class MultiAgentSecOpsOrchestrator:
         history: Optional[List[BaseMessage]] = None,
         forced_agent: Optional[str] = None,
         on_token: Optional[Callable[[str, str], None]] = None,
+        on_thinking: Optional[Callable[[str, str], None]] = None,
         max_iterations: int = 25,
         actor_sessions: Optional[Dict[str, Dict[str, Dict[str, str]]]] = None,
         run_id: Optional[str] = None,
@@ -4094,6 +4170,7 @@ class MultiAgentSecOpsOrchestrator:
                 on_token(agent, chunk)
 
         tok = _stream_callback_var.set(_recording_on_token)
+        ttok = _thinking_callback_var.set(on_thinking) if on_thinking is not None else None
         try:
             with use_security_context(sec_ctx):
                 final_state = await self.graph.ainvoke(initial_state)
@@ -4137,3 +4214,5 @@ class MultiAgentSecOpsOrchestrator:
             except Exception:
                 pass
             _stream_callback_var.reset(tok)
+            if ttok is not None:
+                _thinking_callback_var.reset(ttok)

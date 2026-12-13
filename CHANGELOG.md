@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.8] — 2026-12-13
+
+### Visible Thinking + Decision Lines (opencode/Claude-Code-style transparency)
+- **Thinking stream**: providers that expose reasoning (Anthropic extended thinking, OpenRouter/DeepSeek `reasoning_content`) now stream it as a separate dim/italic block under a `🧠 Thinking` header, before the visible answer. Extractors cover content thinking-blocks, `additional_kwargs`, and `response_metadata`; providers without reasoning simply show nothing. Toggle with `/thinking on|off` (CLI slash command + help); TUI renders a dim "🧠 Thinking" transcript entry and ignores reasoning for `last_agent_response`.
+- **Decision lines**: before each tool batch the orchestrator emits a machine-derived `decision` event — `◆ Decision · Supervisor · 2 calls → view_file, bash_cli` — with the model's own last visible line as optional intent (never fabricated). CLI prints it as one dim line above the tool cards; TUI adds it to the transcript.
+- **Plumbing**: `run(on_thinking=...)` + `_thinking_callback_var` (mirrors the token-stream contextvar, so subagent loops inherit it); streaming attempts 1–3 emit reasoning deltas; aggregated/empty-content fallbacks emit reasoning once.
+- **Tests**: reasoning extractor shapes, end-to-end thinking+decision emission, CLI `/thinking` toggle. 296 Python + 38 TypeScript green.
+
 ## [1.5.7] — 2026-12-13
 
 ### Final Loop Fix: Cross-Turn Memory (cache + guard) and Playwright Cache Access

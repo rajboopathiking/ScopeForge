@@ -1240,12 +1240,35 @@ class ScopeForgeTUIApp(App):
             header.active_agent = forced or "Supervisor"
             stream_started = False
             has_streamed_any_text = False
+            thinking_buffer = ""
+
+            def _flush_thinking():
+                nonlocal thinking_buffer
+                if thinking_buffer.strip():
+                    chat.add_agent_message("🧠 Thinking", f"_{thinking_buffer.strip()}_",
+                                           record_as_last_response=False)
+                thinking_buffer = ""
+
+            def _on_thinking(agent: str, chunk: str):
+                nonlocal thinking_buffer
+                if chunk:
+                    thinking_buffer += chunk
 
             def _on_token(agent: str, chunk: str):
                 nonlocal stream_started, has_streamed_any_text
                 if isinstance(chunk, str) and chunk.startswith('{"__type__":'):
                     try:
                         data = json.loads(chunk)
+                        _flush_thinking()
+                        if data.get("__type__") == "decision":
+                            tools = data.get("tools") or []
+                            intent = str(data.get("intent") or "").strip()
+                            line = f"◆ Decision · {len(tools)} call(s) → {', '.join(tools)}"
+                            if intent:
+                                line += f" — “{intent}”"
+                            chat.add_agent_message("Supervisor", line, record_as_last_response=False)
+                            stream_started = False
+                            return
                         if data.get("__type__") == "tool_call":
                             chat.add_tool_call(data.get("name", ""), data.get("args", {}), "RUNNING")
                             stream_started = False
@@ -1279,9 +1302,11 @@ class ScopeForgeTUIApp(App):
                     history=self.chat_history,
                     forced_agent=forced,
                     on_token=_on_token,
+                    on_thinking=_on_thinking,
                     max_iterations=max_iterations or self.max_iterations,
                     run_id=self.run_id,
                 )
+                _flush_thinking()
 
                 if isinstance(state, dict) and state.get("run_id"):
                     self.run_id = state["run_id"]

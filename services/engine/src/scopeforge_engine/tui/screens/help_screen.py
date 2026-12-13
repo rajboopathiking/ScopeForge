@@ -48,6 +48,7 @@ built with **Python Textual**, **LangChain**, **LangGraph**, **LlamaIndex RAG**,
 - `/commit [msg]`: Commit staged changes or auto-generate a commit message
 - `/review`: Autonomous Claude Code code review of git diff for bugs & security flaws
 - `/compact`: Compact conversation history to preserve LLM token context
+- `/thinking [on|off]`: Toggle the model reasoning (thinking) stream
 - `/doctor`: Run full system diagnostic check (Python, git, LLM, MCP, audit log)
 - `/pr`: Generate formatted GitHub Pull Request description template
 - `/model [name]`: Switch active LLM or open interactive model picker
