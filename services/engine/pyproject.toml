@@ -1,12 +1,12 @@
 [project]
 name = "scopeforge"
-version = "1.5.4"
+version = "1.5.5"
 description = "ScopeForge — Fail-Closed Cybersecurity Agent Harness & Autonomous Coding CLI/TUI"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "Boopathi Raj", email = "boopathi@neuronestai.in" },
+    { name = "rajboopathiking", email = "rajboopathiking@gmail.com" },
 ]
 keywords = [
     "cybersecurity",

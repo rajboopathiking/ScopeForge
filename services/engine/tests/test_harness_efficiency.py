@@ -82,6 +82,25 @@ def test_seatbelt_profile_allows_user_caches(tmp_path):
     assert ".cache" in profile
 
 
+def test_sast_excludes_build_artifacts(tmp_path):
+    """SAST directory scans skip .next/node_modules build artifacts
+    (run_0008: 82 files / 151 findings were mostly generated code)."""
+    from scopeforge_engine.sec_tools.tools import sast_code_audit
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "main.ts").write_text("export const x = eval(userInput);\n")
+    (tmp_path / ".next" / "types").mkdir(parents=True)
+    (tmp_path / ".next" / "types" / "gen.ts").write_text("export const y = eval(userInput);\n")
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "node_modules" / "pkg" / "lib.ts").write_text("export const z = eval(userInput);\n")
+
+    out = json.loads(sast_code_audit.invoke(
+        {"code_snippet_or_file": str(tmp_path), "include_scanners": False}))
+    assert out["files_scanned"] == 1
+    files = [str(f.get("file", "")) for f in out.get("findings", [])]
+    assert all(".next" not in f and "node_modules" not in f for f in files)
+
+
 def test_supervisor_prompt_has_finish_work_rule():
     src = Path(__file__).resolve().parents[1].joinpath(
         "src/scopeforge_engine/agents/graph.py").read_text(encoding="utf-8")

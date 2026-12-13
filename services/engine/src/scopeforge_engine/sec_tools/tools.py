@@ -56,7 +56,7 @@ from .runtime import get_security_context
 
 EVIDENCE_DIR = Path(".scopeforge/evidence")
 CACHE_DIR = Path(".scopeforge/cache")
-IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".turbo", "dist", "build", ".mypy_cache"}
+IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".turbo", "dist", "build", ".mypy_cache", ".next", ".nuxt", ".svelte-kit", ".cache", "coverage", "out", ".output"}
 
 
 def _run_coro_sync(coro, timeout_s: float = 30.0):
