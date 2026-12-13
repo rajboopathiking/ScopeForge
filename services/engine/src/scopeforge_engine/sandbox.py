@@ -185,6 +185,8 @@ def _seatbelt_profile(workspace: Path, writable_paths: list[Path], allow_network
         f'  (subpath "{home}/.npm-cache")\n'
         f'  (subpath "{home}/.npm")\n'
         f'  (subpath "{home}/.cache")\n'
+        f'  (subpath "{home}/Library/Caches/ms-playwright")\n'
+        f'  (subpath "{home}/Library/Caches/pip")\n'
         '  (literal "/dev/null")\n'
         f"{write_rules}\n"
         ")\n"

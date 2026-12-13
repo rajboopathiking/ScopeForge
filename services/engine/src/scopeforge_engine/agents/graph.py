@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
+import hashlib
 import html
 import json
 import os
@@ -1023,6 +1024,54 @@ def _loop_guard_key(tool_name: str, args: Any) -> tuple[str, str]:
     return (tool_name, json.dumps(_norm(args), sort_keys=True, default=str))
 
 
+_CACHED_SUFFIX_RE = re.compile(r"\n\[cached: [^\]]*\]$")
+
+
+def _result_fingerprint(result: Any) -> str:
+    """Hash of a tool result with volatile ids normalized (guard state).
+
+    The cache hit-marker suffix is stripped so a cached re-serve hashes the
+    same as the original execution.
+    """
+    text = _CACHED_SUFFIX_RE.sub("", str(result))
+    text = _VOLATILE_BG_ID_RE.sub("bg_<id>", _UUID_RE.sub("<uuid>", text))
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+_CACHE_SKIP_DIRS = frozenset({
+    ".git", ".next", ".nuxt", ".svelte-kit", "node_modules", "__pycache__",
+    ".venv", "venv", "dist", "build", ".cache", "coverage", "out",
+    ".output", ".mypy_cache", ".pytest_cache", ".turbo",
+})
+
+
+def _file_fingerprint(path: str) -> Optional[str]:
+    try:
+        st = Path(path).stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return None
+
+
+def _dir_fingerprint(path: Path) -> Optional[str]:
+    latest = 0
+    count = 0
+    try:
+        for root, dirs, files in os.walk(path):
+            dirs[:] = [d for d in dirs if d not in _CACHE_SKIP_DIRS]
+            for fn in files:
+                try:
+                    st = (Path(root) / fn).stat()
+                except OSError:
+                    continue
+                count += 1
+                if st.st_mtime_ns > latest:
+                    latest = st.st_mtime_ns
+    except OSError:
+        return None
+    return f"{latest}:{count}" if count else None
+
+
 
 class MultiAgentSecOpsOrchestrator:
     """Coordinates the cybersecurity multi-agent team via LangGraph."""
@@ -1055,10 +1104,17 @@ class MultiAgentSecOpsOrchestrator:
         # Fork-context snapshot: refreshed at every agent-loop entry so a
         # subagent spawned mid-loop can inherit parent messages + findings.
         self._fork_snapshot: Dict[str, Any] = {"messages": [], "findings": []}
-        # Within-turn read-tool result cache: cleared at every run() start
-        # and whenever any non-read tool executes. Kills duplicate
-        # view_file/grep/list calls that burn tokens in long sessions.
+        # Read-tool result caches. _read_tool_cache persists across turns,
+        # keyed by file mtime/size (+args) or directory fingerprint, so it
+        # self-invalidates when files change. _turn_tool_cache holds
+        # session-state listings (per-turn; cleared at run() start and on
+        # any non-read tool execution).
         self._read_tool_cache: Dict[str, str] = {}
+        self._turn_tool_cache: Dict[str, str] = {}
+        # Loop-guard state persisted per run (see _execute_react_agent_loop):
+        # normalized tool+args key -> {"count": int, "hash": str}.
+        self._guard_state: Dict[Any, Dict[str, Any]] = {}
+        self._guard_run_id: Any = object()
         # AskUserQuestion transport (set by CLI/TUI; None = no user channel).
         self.question_callback = None
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
@@ -1337,30 +1393,66 @@ class MultiAgentSecOpsOrchestrator:
         except Exception:
             return []
 
-    # Read-only tools cached within a turn (see _read_tool_cache).
-    _READ_TOOL_CACHE_TOOLS = frozenset({
-        "view_file", "grep_search", "glob_files", "list_mcp_servers",
-        "get_scope_status", "run_list_cases", "run_list_evidence",
-        "map_attack_surface", "trace_code_symbols", "cve_advisory_search",
-        "sast_code_audit", "git_status_tool", "git_diff_tool",
+    # Tier B: session-state listings cached per turn only.
+    _TURN_CACHE_TOOLS = frozenset({
+        "list_mcp_servers", "get_scope_status", "run_list_cases",
+        "run_list_evidence", "cve_advisory_search", "git_status_tool",
+        "git_diff_tool",
     })
+    # Tier A tools are keyed by file/dir fingerprint (see _read_cache_key).
+    _PERSISTENT_CACHE_TOOLS = frozenset({
+        "view_file", "grep_search", "glob_files", "map_attack_surface",
+        "trace_code_symbols", "sast_code_audit",
+    })
+
+    def _read_cache_key(self, tool_name: str, args: Dict[str, Any]):
+        """Return (cache_dict, key) for a cacheable read tool, else (None, None)."""
+        pcache = getattr(self, "_read_tool_cache", None)
+        if pcache is None:
+            self._read_tool_cache = pcache = {}
+        tcache = getattr(self, "_turn_tool_cache", None)
+        if tcache is None:
+            self._turn_tool_cache = tcache = {}
+        try:
+            base = json.dumps(args, sort_keys=True, default=str)
+        except Exception:
+            return None, None
+        if tool_name == "view_file":
+            fp = _file_fingerprint(str(args.get("file_path") or args.get("path") or ""))
+            return (pcache, f"view_file\x00{fp}\x00{base}") if fp else (None, None)
+        if tool_name == "sast_code_audit":
+            target = str(args.get("code_snippet_or_file") or "")
+            p = Path(target)
+            if p.is_file():
+                fp = _file_fingerprint(target)
+                return (pcache, f"sast\x00{fp}\x00{base}") if fp else (None, None)
+            if p.is_dir():
+                fp = _dir_fingerprint(p)
+                return (pcache, f"sast\x00{fp}\x00{base}") if fp else (None, None)
+            return (pcache, f"sast-inline\x00{base}")
+        if tool_name in ("grep_search", "glob_files", "map_attack_surface", "trace_code_symbols"):
+            d = Path(str(args.get("directory") or args.get("path") or Path.cwd()))
+            if d.is_dir():
+                fp = _dir_fingerprint(d)
+                return (pcache, f"{tool_name}\x00{fp}\x00{base}") if fp else (None, None)
+            if d.is_file():
+                fp = _file_fingerprint(str(d))
+                return (pcache, f"{tool_name}\x00{fp}\x00{base}") if fp else (None, None)
+            return None, None
+        if tool_name in self._TURN_CACHE_TOOLS:
+            return (tcache, f"{tool_name}\x00{base}")
+        return None, None
 
     def _invoke_tool_safely(self, tool_func: Any, args: Dict[str, Any], agent_name: str) -> str:
         """Execute a tool through the middleware pipeline (hooks wrap the pipeline)."""
         tool_name = getattr(tool_func, "name", str(tool_func))
-        _cache = getattr(self, "_read_tool_cache", None)
-        if _cache is None:
-            self._read_tool_cache = _cache = {}
-        _cache_key = None
-        if tool_name in self._READ_TOOL_CACHE_TOOLS:
-            try:
-                _cache_key = f"{tool_name}\x00{json.dumps(args, sort_keys=True, default=str)}"
-            except Exception:
-                _cache_key = None
-            if _cache_key and _cache_key in _cache:
-                return _cache[_cache_key] + "\n[cached: identical call already executed this turn — result reused instead of re-running]"
-        elif _cache:
-            _cache.clear()  # any non-read tool may mutate state/results
+        _cache, _cache_key = self._read_cache_key(tool_name, args)
+        if _cache_key and _cache_key in _cache:
+            return _cache[_cache_key] + "\n[cached: identical call already executed — result reused instead of re-running]"
+        if tool_name not in self._PERSISTENT_CACHE_TOOLS and tool_name not in self._TURN_CACHE_TOOLS:
+            _turn = getattr(self, "_turn_tool_cache", None)
+            if _turn:
+                _turn.clear()  # session-state listings may now be stale
         # PreToolUse lifecycle hook (Claude Code-style): user policy runs first.
         _pre = run_hooks("PreToolUse", {
             "tool_name": tool_name, "tool_args": args,
@@ -1410,9 +1502,10 @@ class MultiAgentSecOpsOrchestrator:
                 f"... [ScopeForge Context Window Safeguard: {omitted} characters truncated to avoid token overflow.{spill_hint}] ...\n\n"
                 f"{out_str[-TAIL_CHARS:]}"
             )
-        if _cache_key:
+        if _cache_key and _cache is not None:
             _cache[_cache_key] = out_str
-            while len(_cache) > 128:
+            _limit = 256 if _cache is getattr(self, "_read_tool_cache", None) else 64
+            while len(_cache) > _limit:
                 _cache.pop(next(iter(_cache)))
         # PostToolUse lifecycle hook: feedback (e.g. lint/SAST on edited files)
         # is appended to the tool result the model sees.
@@ -2216,7 +2309,18 @@ class MultiAgentSecOpsOrchestrator:
         slice_size = max(1, int(max_iterations or 25))
         ceiling = _resolve_turn_ceiling(slice_size)
         iteration = 0
-        tool_call_counts: Dict[Tuple[str, str], int] = {}
+        # Guard counts persist across turns within the same run (keyed by
+        # normalized tool+args; reset when the result changes or the run
+        # changes). This stops start→verify→kill cycles that span turns.
+        _guard_run = getattr(self.session, "run_id", None)
+        if not hasattr(self, "_guard_run_id") or self._guard_run_id != _guard_run:
+            self._guard_run_id = _guard_run
+            self._guard_state = {}
+        guard_state: Dict[Any, Dict[str, Any]] = getattr(self, "_guard_state", {})
+        self._guard_state = guard_state
+        tool_call_counts: Dict[Tuple[str, str], int] = {
+            k: int(v.get("count", 0)) for k, v in guard_state.items()
+        }
         loop_guard_stopped = False
 
         def _write_slice_checkpoint(it: int) -> None:
@@ -2560,25 +2664,26 @@ class MultiAgentSecOpsOrchestrator:
                 # (e.g. polling) only ever warn, never stop.
                 guard_warnings = []
                 blocked_index = None
+                _blocked_key = None
                 for _gidx, (_gname, _gargs, _gid) in enumerate(parsed_calls):
                     _gkey = _loop_guard_key(_gname, _gargs)
-                    tool_call_counts[_gkey] = tool_call_counts.get(_gkey, 0) + 1
-                    _gcount = tool_call_counts[_gkey]
-                    if _gcount == 3:
+                    _gprev = int(guard_state.get(_gkey, {}).get("count", 0))
+                    if _gprev == 2:
                         guard_warnings.append(_gname)
-                    if blocked_index is None and _gcount >= 6 and (
+                    if blocked_index is None and _gprev >= 5 and (
                         _gname in MUTATING_TOOLS
                         or _gname in LOOP_GUARD_DISCOVERY_TOOLS
                         or _gname in LOOP_GUARD_LIFECYCLE_TOOLS
                         or _gname.endswith("hackbot_status")
                     ):
                         blocked_index = _gidx
+                        _blocked_key = _gkey
                 if blocked_index is not None:
                     for _gidx, (_gname, _gargs, _gid) in enumerate(parsed_calls):
                         _gcontent = (
-                            f"[Loop guard stopped this turn: '{_gname}' was called with identical "
-                            f"arguments 6 times; repeating mutating calls is blocked to prevent "
-                            f"an infinite loop. This call was NOT executed.]"
+                            f"[Loop guard stopped this turn: '{_gname}' has been called with identical "
+                            f"arguments 6+ times (counted across turns in this run); repeating is "
+                            f"blocked to prevent an infinite loop. This call was NOT executed.]"
                             if _gidx == blocked_index else
                             "[Not executed: loop guard stopped this tool turn.]"
                         )
@@ -2586,13 +2691,29 @@ class MultiAgentSecOpsOrchestrator:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": _gname, "result": _gcontent}))
                         current_msgs.append(ToolMessage(content=_gcontent, tool_call_id=_gid, name=_gname))
                     loop_guard_stopped = True
+                    if _blocked_key is not None:
+                        guard_state.pop(_blocked_key, None)
+                        tool_call_counts.pop(_blocked_key, None)
                     _bname = parsed_calls[blocked_index][0]
                     response = AIMessage(content=(
                         f"❌ **Stopped by loop guard:** `{_bname}` was called with identical arguments "
-                        f"6 times in this turn. The 6th call was not executed. Change the arguments "
+                        f"6+ times across this run. This call was not executed. Change the arguments "
                         f"or approach and retry, or narrow the task."
                     ))
                     break
+
+                def _guard_record(_n, _a, _r):
+                    _k = _loop_guard_key(_n, _a)
+                    _h = _result_fingerprint(_r)
+                    _cur = guard_state.get(_k)
+                    if _cur and _cur.get("hash") == _h:
+                        _cur["count"] = int(_cur.get("count", 0)) + 1
+                    else:
+                        guard_state[_k] = {"count": 1, "hash": _h}
+                        _cur = guard_state[_k]
+                    tool_call_counts[_k] = int(_cur["count"])
+                    if len(guard_state) > 512:  # bound across long runs
+                        guard_state.pop(next(iter(guard_state)))
 
                 can_run_parallel = len(parsed_calls) > 1 and all(
                     name in READ_ONLY_PARALLEL_TOOLS and name in tool_map for name, _, _ in parsed_calls
@@ -2611,6 +2732,7 @@ class MultiAgentSecOpsOrchestrator:
                         if cb:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
+                        _guard_record(tc_name, _tc_args, t_out)
                 else:
                     for tc_name, tc_args, tc_id in parsed_calls:
                         await asyncio.sleep(0.01)
@@ -2627,12 +2749,13 @@ class MultiAgentSecOpsOrchestrator:
                             cb(agent_name.lower(), json.dumps({"__type__": "tool_result", "name": tc_name, "result": str(t_out)}))
                         await asyncio.sleep(0.01)
                         current_msgs.append(ToolMessage(content=str(t_out), tool_call_id=tc_id, name=tc_name))
+                        _guard_record(tc_name, tc_args, t_out)
 
                 for _gname in guard_warnings:
                     current_msgs.append(HumanMessage(content=(
                         f"[Loop guard warning: '{_gname}' has now been called 3 times with identical "
-                        f"arguments in this turn. If repeating is not making progress, change the "
-                        f"arguments or approach now.]"
+                        f"arguments and the same result. If repeating is not making progress, change "
+                        f"the arguments or approach now.]"
                     )))
 
                 response = iter_resp
@@ -3890,7 +4013,7 @@ class MultiAgentSecOpsOrchestrator:
             }, getattr(self, "hook_entries", {}) or {})
             if _ss.outputs:
                 self._hook_session_context = "\n".join(_ss.outputs)[:3000]
-        getattr(self, "_read_tool_cache", {}).clear()
+        getattr(self, "_turn_tool_cache", {}).clear()
         active_run_id: Optional[str] = run_id or self.session.run_id
 
         if persist_run:

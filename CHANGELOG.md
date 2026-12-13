@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.7] — 2026-12-13
+
+### Final Loop Fix: Cross-Turn Memory (cache + guard) and Playwright Cache Access
+- **Cross-turn read cache (fingerprint-keyed)**: `view_file`, `grep_search`, `glob_files`, `map_attack_surface`, `trace_code_symbols`, `sast_code_audit` results now persist across turns within a run, keyed by file `mtime_ns:size` or directory fingerprint (+args). Re-reading unchanged files after `--resume`/`continue` is served from cache instead of re-burning tokens and tool time; editing a file changes its mtime and automatically invalidates just that entry. Nonexistent files are never cached. Session-state listings (`list_mcp_servers`, `get_scope_status`, `run_list_*`, CVE lookup, git status/diff) remain per-turn cached so they never go stale.
+- **Loop guard persists per run**: identical-call counts survive turn boundaries (the `start→curl→kill`, then `continue`, again cycle no longer resets each `run()`). Counts reset when the tool's result actually changes (result-hash keyed) or when the guard stops a turn, and are bounded (512 keys). Same 3-warning/6th-call-block thresholds with accurate cross-turn wording.
+- **Sandbox allows browser tooling caches**: seatbelt writable paths now include `~/Library/Caches/ms-playwright` and `~/Library/Caches/pip` — `python -m playwright install chromium` no longer fails EPERM (verified live inside the sandbox).
+- **Tests**: cross-turn guard persistence + fingerprint cache/mtime invalidation + per-turn session-listing semantics (4 new tests). 293 Python + 38 TypeScript green.
+
 ## [1.5.6] — 2026-12-13
 
 ### Loop Guard Sees Through Volatile Args (start→verify→kill cycles stop)

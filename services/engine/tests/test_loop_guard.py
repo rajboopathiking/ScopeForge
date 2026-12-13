@@ -124,9 +124,11 @@ async def test_identical_discovery_calls_stop_at_sixth(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_identical_readonly_polling_warns_but_never_stops(monkeypatch):
+async def test_identical_readonly_polling_warns_but_never_stops(monkeypatch, tmp_path):
     monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
     executed: list[str] = []
+    target = tmp_path / "x.txt"
+    target.write_text("file body")
 
     def _view(file_path: str = "") -> str:
         executed.append(file_path)
@@ -135,15 +137,15 @@ async def test_identical_readonly_polling_warns_but_never_stops(monkeypatch):
     tool = StructuredTool.from_function(func=_view, name="view_file", description="dummy view")
     orch = _orchestrator(tool, executed)
     model = GuardAwareModel(
-        lambda n: '<tool_call>view_file(file_path="/tmp/x")</tool_call>'
+        lambda n: f'<tool_call>view_file(file_path="{target}")</tool_call>'
         if n <= 10
         else "Done after polling."
     )
 
     result = await _run(orch, model, tool)
 
-    # v1.5.4 read-cache: first call executes, repeats are served from cache.
-    assert executed == ["/tmp/x"]
+    # Fingerprint read-cache: first call executes, unchanged repeats hit cache.
+    assert executed == [str(target)]
     assert model.max_warnings_seen >= 1  # warned at 3...
     assert "Done after polling." in str(result["messages"][-1].content)  # ...but never stopped
     assert result["token_usage"]["loop_guard_stopped"] == 0
@@ -188,6 +190,41 @@ def test_loop_guard_key_normalizes_volatile_ids():
     # Genuinely different commands still differ.
     e = _loop_guard_key("bash_cli", {"command": "curl -s http://127.0.0.1:3100/api/notes"})
     assert c != e
+
+
+@pytest.mark.asyncio
+async def test_guard_counts_persist_across_turns_same_run(monkeypatch):
+    """start→verify→kill cycles distributed across 'continue' turns still stop.
+
+    run_0008: each turn reset the guard, so the same cycle repeated forever.
+    Counts now persist per run until the tool result changes.
+    """
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[str] = []
+
+    def _kill(task_id: str = "") -> str:
+        executed.append(task_id)
+        return "killed"
+
+    tool = StructuredTool.from_function(func=_kill, name="bash_background_kill", description="dummy kill")
+    orch = _orchestrator(tool, executed)
+
+    # Turn 1: three equivalent cycles (fresh task ids each time).
+    model1 = GuardAwareModel(
+        lambda n: f'<tool_call>bash_background_kill(task_id="bg_{n:08x}")</tool_call>'
+        if n <= 3 else "Turn done.")
+    await _run(orch, model1, tool)
+    assert len(executed) == 3
+    assert orch._guard_state  # counts persisted on the orchestrator
+
+    # Turn 2 ("continue", same run): 4th and 5th execute, 6th equivalent
+    # call is blocked and the turn stops.
+    model2 = GuardAwareModel(
+        lambda n: f'<tool_call>bash_background_kill(task_id="bg_{n + 100:08x}")</tool_call>')
+    result = await _run(orch, model2, tool)
+    assert len(executed) == 5  # only two more executions across the boundary
+    assert "Stopped by loop guard" in str(result["messages"][-1].content)
+    assert result["token_usage"]["loop_guard_stopped"] == 1
 
 
 @pytest.mark.asyncio

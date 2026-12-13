@@ -23,25 +23,51 @@ class _CountingTool:
         return self._out
 
 
-def test_read_tool_result_cached_within_turn():
+def test_read_tool_result_cached_across_turns_by_fingerprint(tmp_path):
     from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
 
     orch = MultiAgentSecOpsOrchestrator()
+    f = tmp_path / "a.py"
+    f.write_text("hello")
     view = _CountingTool("view_file", '{"content": "hello"}')
-    r1 = orch._invoke_tool_safely(view, {"file_path": "a.py"}, "tester")
-    r2 = orch._invoke_tool_safely(view, {"file_path": "a.py"}, "tester")
+    args = {"file_path": str(f)}
+    r1 = orch._invoke_tool_safely(view, args, "tester")
+    r2 = orch._invoke_tool_safely(view, args, "tester")
     assert view.calls == 1
-    assert "hello" in r1 and "hello" in r2 and "cached" in r2
+    assert "hello" in r1 and "cached" in r2
 
-    # Different args execute again.
-    orch._invoke_tool_safely(view, {"file_path": "b.py"}, "tester")
+    # Turn boundary (run() clears only the per-turn session cache): the
+    # persistent read cache still serves unchanged files.
+    orch._turn_tool_cache.clear()
+    mut = _CountingTool("write_file", "ok")
+    orch._invoke_tool_safely(mut, {"file_path": str(f)}, "tester")
+    orch._invoke_tool_safely(view, args, "tester")
+    assert view.calls == 1  # file unchanged (mtime/size same) -> cache hit
+
+    # File actually changes -> fingerprint changes -> fresh execution.
+    f.write_text("hello world — changed")
+    orch._invoke_tool_safely(view, args, "tester")
     assert view.calls == 2
 
-    # Any non-read (mutating) tool invalidates the cache.
-    mut = _CountingTool("write_file", "ok")
-    orch._invoke_tool_safely(mut, {"file_path": "a.py"}, "tester")
-    orch._invoke_tool_safely(view, {"file_path": "a.py"}, "tester")
-    assert view.calls == 3
+    # Nonexistent files are never cached (a later read must see creation).
+    missing = {"file_path": str(tmp_path / "missing.py")}
+    orch._invoke_tool_safely(view, missing, "tester")
+    orch._invoke_tool_safely(view, missing, "tester")
+    assert view.calls == 4
+
+
+def test_session_state_tools_cached_per_turn_only(tmp_path):
+    from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
+
+    orch = MultiAgentSecOpsOrchestrator()
+    lister = _CountingTool("list_mcp_servers", '{"servers": []}')
+    orch._invoke_tool_safely(lister, {}, "tester")
+    orch._invoke_tool_safely(lister, {}, "tester")
+    assert lister.calls == 1  # per-turn cache hit
+
+    orch._turn_tool_cache.clear()  # new turn
+    orch._invoke_tool_safely(lister, {}, "tester")
+    assert lister.calls == 2  # re-checked each turn, not served stale
 
 
 def test_result_is_error_structured():
