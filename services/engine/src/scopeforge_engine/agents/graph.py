@@ -889,6 +889,96 @@ def _compact_context(messages: List[BaseMessage], max_messages: int = 24) -> Lis
     return header_msgs + [summary_msg] + rest_msgs[cut_idx:]
 
 
+def _estimate_message_tokens(msg: BaseMessage) -> int:
+    """Conservative token estimate (chars/3 + overhead); never billed on this."""
+    chars = len(str(getattr(msg, "content", "") or ""))
+    tool_calls = getattr(msg, "tool_calls", None) or []
+    if tool_calls:
+        chars += len(json.dumps(tool_calls, default=str))
+    return chars // 3 + 16
+
+
+def _estimate_messages_tokens(messages: List[BaseMessage]) -> int:
+    return sum(_estimate_message_tokens(m) for m in messages)
+
+
+def _resolve_context_token_budget() -> int:
+    """Compaction trigger budget (estimated input tokens for the full prompt).
+
+    Default 32000 — comfortably above fixed prompt/tool-catalog overhead
+    (~3-6k) so compaction fires only when history genuinely grows.
+    ``SCOPEFORGE_CONTEXT_TOKEN_BUDGET`` overrides; invalid values fall back
+    to the default. Floor 4000 keeps a sane minimum tail.
+    """
+    raw = (os.environ.get("SCOPEFORGE_CONTEXT_TOKEN_BUDGET") or "").strip()
+    if not raw:
+        return 32000
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return 32000
+    return max(4000, parsed)
+
+
+def _compact_context_token_aware(messages: List[BaseMessage], token_budget: int) -> List[BaseMessage]:
+    """Token-budget compaction: keep header + newest tail within ~60% of budget.
+
+    Same preservation/pairing invariants as ``_compact_context`` and the
+    same digest-summary format, so the LLM-summary replacement path in
+    ``_compact_messages_with_llm`` applies unchanged.
+    """
+    if _estimate_messages_tokens(messages) <= token_budget:
+        return messages
+
+    header_msgs: List[BaseMessage] = []
+    rest_msgs: List[BaseMessage] = []
+    for i, m in enumerate(messages):
+        if i == 0 and isinstance(m, SystemMessage):
+            header_msgs.append(m)
+        elif len(header_msgs) == 1 and isinstance(m, HumanMessage):
+            header_msgs.append(m)
+        else:
+            rest_msgs.append(m)
+
+    if not header_msgs:
+        header_msgs = messages[:1]
+        rest_msgs = messages[1:]
+
+    target = max(1000, int(token_budget * 0.6))
+    tail: List[BaseMessage] = []
+    acc = 0
+    for m in reversed(rest_msgs):
+        t = _estimate_message_tokens(m)
+        if tail and acc + t > target and len(tail) >= 2:
+            break
+        tail.append(m)
+        acc += t
+    tail.reverse()
+    cut_idx = len(rest_msgs) - len(tail)
+    while cut_idx < len(rest_msgs) and isinstance(rest_msgs[cut_idx], ToolMessage):
+        cut_idx += 1
+
+    if cut_idx < 1 or cut_idx >= len(rest_msgs):
+        return messages
+
+    pruned = rest_msgs[:cut_idx]
+    tool_digests: List[str] = []
+    for pm in pruned:
+        if isinstance(pm, ToolMessage):
+            t_name = getattr(pm, "name", "tool") or "tool"
+            snippet = " ".join(str(pm.content).splitlines())[:120]
+            tool_digests.append(f"- {t_name}: {snippet}")
+    digest_block = "\n".join(tool_digests[-8:])
+    digest_suffix = f"\nObserved digest:\n{digest_block}" if digest_block else ""
+    summary_msg = SystemMessage(
+        content=(
+            f"[ScopeForge Context Compactor: {len(pruned)} earlier intermediate execution steps "
+            f"were compacted to preserve token limits for long-running workflows.{digest_suffix}]"
+        )
+    )
+    return header_msgs + [summary_msg] + rest_msgs[cut_idx:]
+
+
 def compact_chat_history(
     messages: List[BaseMessage],
     *,
@@ -2266,13 +2356,29 @@ class MultiAgentSecOpsOrchestrator:
         messages: List[BaseMessage],
         *,
         max_messages: int = 24,
+        token_budget: Optional[int] = None,
         is_mock: bool = False,
         run_id: Optional[str] = None,
     ) -> List[BaseMessage]:
-        """Structured LLM compaction when live; falls back cleanly to `_compact_context`."""
-        if len(messages) <= max_messages:
-            return messages
-        compacted = _compact_context(messages, max_messages=max_messages)
+        """Structured LLM compaction when live; falls back cleanly to digest compaction.
+
+        Token-aware by default: nothing happens until estimated prompt
+        tokens exceed ``token_budget`` (env-resolved, default 32000) or a
+        96-message backstop trips — so long turns no longer pay an LLM
+        summary call on nearly every iteration. An explicit non-default
+        ``max_messages`` keeps the legacy message-count behavior for
+        existing callers/tests.
+        """
+        if max_messages != 24:
+            # Legacy explicit-count caller: preserve exact prior semantics.
+            if len(messages) <= max_messages:
+                return messages
+            compacted = _compact_context(messages, max_messages=max_messages)
+        else:
+            budget = token_budget if token_budget is not None else _resolve_context_token_budget()
+            if _estimate_messages_tokens(messages) <= budget and len(messages) <= 96:
+                return messages
+            compacted = _compact_context_token_aware(messages, budget)
         if is_mock or len(compacted) == len(messages):
             return compacted
 
@@ -2436,7 +2542,7 @@ class MultiAgentSecOpsOrchestrator:
                 current_msgs = await self._compact_messages_with_llm(
                     chat_model,
                     current_msgs,
-                    max_messages=24,
+                    token_budget=_resolve_context_token_budget(),
                     is_mock=is_mock,
                     run_id=state.get("run_id"),
                 )
