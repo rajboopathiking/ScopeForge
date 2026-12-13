@@ -26,6 +26,15 @@ def test_extract_chunk_reasoning_shapes():
     c3 = AIMessage(content=[{"type": "thinking", "thinking": "plan C"}])
     assert _extract_chunk_reasoning(c3) == "plan C"
 
+    # OpenRouter reasoning_details (text + summary parts)
+    c4 = AIMessageChunk(content="", additional_kwargs={
+        "reasoning_details": [
+            {"type": "reasoning.text", "text": "plan D "},
+            {"type": "reasoning.summary",
+             "summary": [{"type": "summary.text", "text": "and E"}]},
+        ]})
+    assert _extract_chunk_reasoning(c4) == "plan D and E"
+
     # No reasoning exposed
     assert _extract_chunk_reasoning(AIMessageChunk(content="hello")) == ""
 

@@ -108,6 +108,44 @@ def test_seatbelt_profile_allows_user_caches(tmp_path):
     assert ".cache" in profile
 
 
+def test_session_cache_survives_bash_clears_only_on_mutation():
+    """Tier-B turn cache must not flush on every bash call (run_0008: CVE and
+    MCP listings re-ran after each shell command). Only session-mutating
+    tools invalidate."""
+    from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
+
+    orch = MultiAgentSecOpsOrchestrator()
+    lister = _CountingTool("list_mcp_servers", '{"servers": []}')
+    bash = _CountingTool("bash_cli", "ok")
+    orch._invoke_tool_safely(lister, {}, "tester")
+    orch._invoke_tool_safely(bash, {"command": "ls"}, "tester")
+    orch._invoke_tool_safely(lister, {}, "tester")
+    assert lister.calls == 1  # bash did not flush the turn cache
+
+    ev = _CountingTool("evidence_recorder", "ok")
+    orch._invoke_tool_safely(ev, {}, "tester")
+    orch._invoke_tool_safely(lister, {}, "tester")
+    assert lister.calls == 2  # session mutation invalidates
+
+
+def test_capture_screenshot_preflight_missing_browser(tmp_path, monkeypatch):
+    """Missing Chromium fails fast with an install hint instead of a launch
+    attempt (agents otherwise retry browser after browser)."""
+    import json as _json
+
+    from scopeforge_engine.sec_tools.code_tools import capture_screenshot
+
+    empty = tmp_path / "no-browsers"
+    empty.mkdir()
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(empty))
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    out = _json.loads(capture_screenshot.invoke(
+        {"url": "http://127.0.0.1:3100/", "output_file": str(tmp_path / "s.png")}))
+    assert out["success"] is False
+    assert "playwright install" in out["error"]
+
+
 def test_sast_excludes_build_artifacts(tmp_path):
     """SAST directory scans skip .next/node_modules build artifacts
     (run_0008: 82 files / 151 findings were mostly generated code)."""

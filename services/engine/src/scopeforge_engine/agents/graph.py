@@ -65,10 +65,31 @@ def _extract_chunk_reasoning(chunk: Any) -> str:
         getattr(chunk, "response_metadata", None),
     ):
         if isinstance(holder, dict):
+            # OpenRouter reasoning_details: [{"type": "reasoning.text", "text": ...},
+            # {"type": "reasoning.summary", "summary": [{"type": "summary.text", "text": ...}]}]
+            rd = holder.get("reasoning_details")
+            if isinstance(rd, list) and rd:
+                parts = []
+                for item in rd:
+                    if isinstance(item, dict):
+                        t = item.get("text") or ""
+                        if not t and isinstance(item.get("summary"), list):
+                            t = "".join(
+                                str(s.get("text", "")) if isinstance(s, dict) else str(s)
+                                for s in item["summary"]
+                            )
+                        if t:
+                            parts.append(str(t))
+                if parts:
+                    return "".join(parts)
             for k in ("reasoning_content", "reasoning"):
                 v = holder.get(k)
                 if isinstance(v, str) and v:
                     return v
+                if isinstance(v, dict):
+                    t = v.get("content") or v.get("text") or ""
+                    if t:
+                        return str(t)
     return ""
 
 
@@ -1439,6 +1460,13 @@ class MultiAgentSecOpsOrchestrator:
         "view_file", "grep_search", "glob_files", "map_attack_surface",
         "trace_code_symbols", "sast_code_audit",
     })
+    # Only these session-mutating tools invalidate Tier-B listings. (bash_cli
+    # and background tools used to clear the whole turn cache on every call,
+    # so the agent re-ran CVE/MCP/scope listings after every shell command.)
+    _SESSION_MUTATING_TOOLS = frozenset({
+        "evidence_recorder", "add_mcp_server", "remove_mcp_server",
+        "install_skill", "create_skill", "run_create_case", "create_case",
+    })
 
     def _read_cache_key(self, tool_name: str, args: Dict[str, Any]):
         """Return (cache_dict, key) for a cacheable read tool, else (None, None)."""
@@ -1484,7 +1512,7 @@ class MultiAgentSecOpsOrchestrator:
         _cache, _cache_key = self._read_cache_key(tool_name, args)
         if _cache_key and _cache_key in _cache:
             return _cache[_cache_key] + "\n[cached: identical call already executed — result reused instead of re-running]"
-        if tool_name not in self._PERSISTENT_CACHE_TOOLS and tool_name not in self._TURN_CACHE_TOOLS:
+        if tool_name in self._SESSION_MUTATING_TOOLS:
             _turn = getattr(self, "_turn_tool_cache", None)
             if _turn:
                 _turn.clear()  # session-state listings may now be stale
@@ -2719,6 +2747,8 @@ class MultiAgentSecOpsOrchestrator:
                     _lines = [l.strip() for l in _vis.splitlines() if l.strip()]
                     if _lines:
                         _intent = _lines[-1][:180]
+                        if len(_lines[-1]) > 180 and " " in _intent:
+                            _intent = _intent.rsplit(" ", 1)[0]
                     cb(agent_name.lower(), json.dumps({
                         "__type__": "decision",
                         "agent": agent_name,

@@ -1111,6 +1111,41 @@ def google_web_search(query: str, max_results: int = 5) -> str:
     return json.dumps(payload, indent=2)
 
 
+def _missing_playwright_browser():
+    """Return an actionable error string if no Playwright Chromium exists.
+
+    Preflight instead of launch-and-fail: agents otherwise burn turns
+    retrying screenshot after screenshot (and pivoting through other
+    browser tools) when the one missing prerequisite is the browser
+    binary itself.
+    """
+    import os as _os
+
+    roots = []
+    env_path = _os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env_path:
+        roots.append(Path(env_path))
+    roots.append(Path.home() / "Library/Caches/ms-playwright")
+    roots.append(Path.home() / ".cache/ms-playwright")
+    patterns = (
+        "chromium*/**/Chromium",
+        "chromium*/**/chrome",
+        "chromium_headless_shell*/**/headless_shell",
+        "chromium_headless_shell*/**/chrome",
+    )
+    for root in roots:
+        if root.is_dir():
+            for pat in patterns:
+                if any(p.is_file() for p in root.glob(pat)):
+                    return None
+    return (
+        "No Playwright Chromium browser installed (looked in PLAYWRIGHT_BROWSERS_PATH, "
+        "~/Library/Caches/ms-playwright, ~/.cache/ms-playwright). Install once with "
+        "`python -m playwright install chromium`. Do not retry other browser tools for "
+        "this capture until a browser exists — verify via HTTP probe instead."
+    )
+
+
 @tool
 def capture_screenshot(url: str, output_file: str, full_page: bool = True, timeout: int = 30000) -> str:
     """Capture a website screenshot to a local PNG file via headless browser.
@@ -1128,6 +1163,10 @@ def capture_screenshot(url: str, output_file: str, full_page: bool = True, timeo
         return json.dumps({"success": False, "error": shot_err, "url": url, "output_file": output_file}, indent=2)
     if out.suffix.lower() != ".png":
         return json.dumps({"success": False, "error": "output_file must end with .png", "output_file": str(out)}, indent=2)
+
+    _missing = _missing_playwright_browser()
+    if _missing:
+        return json.dumps({"success": False, "error": _missing, "url": url, "output_file": str(out)}, indent=2)
 
     ctx = get_security_context()
     try:

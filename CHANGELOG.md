@@ -2,6 +2,18 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.9] — 2026-12-13
+
+### Stop the Waste: Browser-Verification Rabbit Holes and Cache Self-Invalidation
+- **Turn cache survives shell commands**: Tier-B listings (`list_mcp_servers`, CVE search, scope/cases/evidence, git status/diff) were flushed by *every* non-read tool, so the agent re-ran them after each `bash_cli` call (run_0008: repeated MCP inventories + CVE "next" lookups). Only session-mutating tools (`evidence_recorder`, `add_mcp_server`, `install_skill`, `create_skill`, case creation) now invalidate the turn cache.
+- **Screenshot preflight**: `capture_screenshot` checks for a Playwright Chromium binary (PLAYWRIGHT_BROWSERS_PATH / `~/Library/Caches/ms-playwright` / `~/.cache/ms-playwright`) before launching and fails fast with an install hint — instead of launch→fail→retry→pivot through Ego/REA/CDP with 30–60s timeouts each.
+- **OpenRouter reasoning**: `_extract_chunk_reasoning` now parses `reasoning_details` (text + summary parts) in addition to `reasoning_content`, so thinking actually surfaces for OpenRouter-routed reasoning models.
+- **Decision intents trim at word boundaries** instead of cutting mid-word.
+
+### Analysis of the waste (why the previous transcript burned 557s / $30)
+The agent spent most of the turn rotating through five browser-capture paths (Playwright missing binary → Ego CLI sandbox-blocked bootstrap → REA MCP schema error/timeout → Ego headless 60s hang → CDP exit 133 sandbox crash), because each tool switch reset every repeat counter and the sandbox blocks exactly the primitives browsers need (mach bootstrap, ps, crashpad files). Repeated SAST/CVE/probe cycles were re-executed because bash calls flushed the session cache. Fixes above remove the repeat-execution and fail-fast the impossible paths; per-goal (cross-tool) loop detection remains a model-quality matter.
+- **Tests**: session-cache survival, screenshot preflight (missing browser), OpenRouter reasoning_details. 298 Python + 38 TypeScript green.
+
 ## [1.5.8] — 2026-12-13
 
 ### Visible Thinking + Decision Lines (opencode/Claude-Code-style transparency)
