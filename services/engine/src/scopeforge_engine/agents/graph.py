@@ -1104,6 +1104,7 @@ from ..sec_tools.runtime import SecurityRuntimeContext, get_security_context, us
 from ..session import HarnessSession
 from ..skills.manager import SkillManager
 from ..store import resolve_home, utcnow
+from ..task_ledger import TaskLedger
 from ..wiki.store import SecWiki
 from .custom_agent import CustomAgentLoader
 from .state import AgentState
@@ -1297,10 +1298,17 @@ class MultiAgentSecOpsOrchestrator:
         cases_count = 0
         evidence_count = 0
         checkpoint_line = ""
+        ledger_line = ""
         if rid:
             try:
                 cases_count = len(self.run_store.list_cases(rid))
                 evidence_count = len(EvidenceVault(self.run_store, rid).list())
+            except Exception:
+                pass
+            try:
+                _ledger_lines = TaskLedger(self.run_store.run_dir(rid)).summary_lines()
+                if _ledger_lines:
+                    ledger_line = "- Task Ledger:\n" + "\n".join(f"  {ln}" for ln in _ledger_lines) + "\n"
             except Exception:
                 pass
             try:
@@ -1320,6 +1328,7 @@ class MultiAgentSecOpsOrchestrator:
             f"- Authorized Scopes: {', '.join(scopes) if scopes else '(empty — unknown is denied)'}\n"
             f"- Session Budgets: {budgets_info}\n"
             f"{checkpoint_line}"
+            f"{ledger_line}"
             f"- Findings Recorded: {len(findings)}\n"
             f"- External CLI Scanners Available on PATH: {', '.join(scanners) if scanners else '(none — using built-in AST taint & OSV/lockfile engines)'}\n"
             f"- Specialist Agents Available: recon, audit, exploit, report, dev"
@@ -2238,6 +2247,28 @@ class MultiAgentSecOpsOrchestrator:
                 "auto_adapt": False,
             }, indent=2)
 
+        def _todo_write_func(task_id: str, title: str, status: str = "pending", note: str = "") -> str:
+            rid = getattr(self.session, "run_id", None)
+            if not rid:
+                return json.dumps({"error": "no active run; task ledger needs a RunStore run"})
+            try:
+                ledger = TaskLedger(self.run_store.run_dir(rid))
+                record = ledger.upsert(task_id, title, status or "pending", note or "")
+            except Exception as exc:
+                return json.dumps({"error": f"task ledger write failed: {exc}"})
+            return json.dumps({"task": record, "summary": ledger.summary_text()}, indent=2)
+
+        def _todo_read_func(**kwargs) -> str:
+            rid = getattr(self.session, "run_id", None)
+            if not rid:
+                return json.dumps({"error": "no active run; task ledger needs a RunStore run"})
+            try:
+                ledger = TaskLedger(self.run_store.run_dir(rid))
+                tasks = ledger.list_tasks()
+            except Exception as exc:
+                return json.dumps({"error": f"task ledger read failed: {exc}"})
+            return json.dumps({"tasks": tasks, "summary": ledger.summary_text()}, indent=2)
+
         return [
             StructuredTool.from_function(
                 func=_invoke_subagent_func,
@@ -2347,6 +2378,16 @@ class MultiAgentSecOpsOrchestrator:
                 func=_set_execution_mode_func,
                 name="set_execution_mode",
                 description="Switch the execution mode yourself (plan|artifacts|audit|redteam|blueteam|live). Use EnterPlanMode-style discipline: escalate to live only when the task genuinely requires active verification against in-scope targets.",
+            ),
+            StructuredTool.from_function(
+                func=_todo_write_func,
+                name="todo_write",
+                description="Record/update one task in the persistent ledger. Plan first: create all tasks before executing, keep exactly one in_progress, mark completed only after verifying with a real tool/test result, blocked with a note when stuck. The ledger survives compaction/resume and is shown in engagement state every turn.",
+            ),
+            StructuredTool.from_function(
+                func=_todo_read_func,
+                name="todo_read",
+                description="Read the persistent task ledger (plan + statuses) for this run. Check it before starting work and after resume instead of re-deriving progress from history.",
             ),
         ] + self._get_run_workflow_tools()
 
