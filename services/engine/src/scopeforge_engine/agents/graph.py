@@ -994,6 +994,34 @@ LOOP_GUARD_DISCOVERY_TOOLS = {
     "hackbot_status",
 }
 
+# Background-task lifecycle tools: repeating the same start→verify→kill
+# cycle is a loop even though task_ids/log paths differ every iteration
+# (run_0008 transcript: start→curl→kill ×12). Guard keys are normalized
+# (see _loop_guard_key) so volatile ids don't defeat detection.
+LOOP_GUARD_LIFECYCLE_TOOLS = {"bash_background_run", "bash_background_kill"}
+
+_VOLATILE_BG_ID_RE = re.compile(r"bg_[0-9a-f]{6,}")
+_UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+
+
+def _loop_guard_key(tool_name: str, args: Any) -> tuple[str, str]:
+    """Guard identity for a tool call, with volatile ids normalized away.
+
+    `task_id` values, `bg_<hex>` log paths, and UUIDs are replaced so a
+    repeated cycle whose arguments differ only by fresh ids still counts
+    as identical calls.
+    """
+    def _norm(v: Any) -> Any:
+        if isinstance(v, str):
+            return _UUID_RE.sub("<uuid>", _VOLATILE_BG_ID_RE.sub("bg_<id>", v))
+        if isinstance(v, dict):
+            return {k: ("<task_id>" if k == "task_id" else _norm(x)) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [_norm(x) for x in v]
+        return v
+
+    return (tool_name, json.dumps(_norm(args), sort_keys=True, default=str))
+
 
 
 class MultiAgentSecOpsOrchestrator:
@@ -2533,7 +2561,7 @@ class MultiAgentSecOpsOrchestrator:
                 guard_warnings = []
                 blocked_index = None
                 for _gidx, (_gname, _gargs, _gid) in enumerate(parsed_calls):
-                    _gkey = (_gname, json.dumps(_gargs, sort_keys=True, default=str))
+                    _gkey = _loop_guard_key(_gname, _gargs)
                     tool_call_counts[_gkey] = tool_call_counts.get(_gkey, 0) + 1
                     _gcount = tool_call_counts[_gkey]
                     if _gcount == 3:
@@ -2541,6 +2569,7 @@ class MultiAgentSecOpsOrchestrator:
                     if blocked_index is None and _gcount >= 6 and (
                         _gname in MUTATING_TOOLS
                         or _gname in LOOP_GUARD_DISCOVERY_TOOLS
+                        or _gname in LOOP_GUARD_LIFECYCLE_TOOLS
                         or _gname.endswith("hackbot_status")
                     ):
                         blocked_index = _gidx
@@ -3149,7 +3178,8 @@ class MultiAgentSecOpsOrchestrator:
                 "and act on partial knowledge — verify by execution, not by reading more framework source.\n"
                 "15. FINISH THE REQUESTED WORK: never end the turn with a status summary while requested build/fix "
                 "steps remain unfinished — keep making tool calls until the work is implemented and verified "
-                "(build/test/probe), and only then give the final answer.\n\n"
+                "(build/test/probe), and only then give the final answer. Re-verifying an unchanged result "
+                "(same build/probe outcome already obtained) counts as finished — conclude instead of repeating it.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())

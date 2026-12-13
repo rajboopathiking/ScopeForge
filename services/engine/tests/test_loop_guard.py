@@ -172,3 +172,44 @@ async def test_distinct_mutating_arguments_never_trigger_guard(monkeypatch):
     assert model.max_warnings_seen == 0
     assert "Done after distinct edits." in str(result["messages"][-1].content)
     assert result["token_usage"]["loop_guard_stopped"] == 0
+
+
+def test_loop_guard_key_normalizes_volatile_ids():
+    from scopeforge_engine.agents.graph import _loop_guard_key
+
+    a = _loop_guard_key("bash_background_kill", {"task_id": "bg_1eaec45d11"})
+    b = _loop_guard_key("bash_background_kill", {"task_id": "bg_9f8e7d6c5b"})
+    assert a == b
+
+    c = _loop_guard_key("bash_cli", {"command": "curl -s http://127.0.0.1:3100/; cat .scopeforge/bg_tasks/bg_1eaec45d11.log"})
+    d = _loop_guard_key("bash_cli", {"command": "curl -s http://127.0.0.1:3100/; cat .scopeforge/bg_tasks/bg_9f8e7d6c5b.log"})
+    assert c == d
+
+    # Genuinely different commands still differ.
+    e = _loop_guard_key("bash_cli", {"command": "curl -s http://127.0.0.1:3100/api/notes"})
+    assert c != e
+
+
+@pytest.mark.asyncio
+async def test_background_lifecycle_cycle_stops_at_sixth(monkeypatch):
+    """run_0008 transcript loop: start→curl→kill repeated with fresh task
+    ids evaded the guard. Normalized keys + lifecycle classification must
+    stop the turn at the 6th equivalent call."""
+    monkeypatch.delenv("SCOPEFORGE_MAX_ITERATIONS_PER_TURN", raising=False)
+    executed: list[str] = []
+
+    def _kill(task_id: str = "") -> str:
+        executed.append(task_id)
+        return "killed"
+
+    tool = StructuredTool.from_function(func=_kill, name="bash_background_kill", description="dummy kill")
+    orch = _orchestrator(tool, executed)
+    model = GuardAwareModel(
+        lambda n: f'<tool_call>bash_background_kill(task_id="bg_{n:08x}")</tool_call>'
+    )
+
+    result = await _run(orch, model, tool)
+
+    assert len(executed) == 5  # 6th equivalent kill blocked, not executed
+    assert "Stopped by loop guard" in str(result["messages"][-1].content)
+    assert result["token_usage"]["loop_guard_stopped"] == 1

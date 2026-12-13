@@ -2,6 +2,14 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.6] — 2026-12-13
+
+### Loop Guard Sees Through Volatile Args (start→verify→kill cycles stop)
+- **Normalized guard keys**: loop-guard identity now replaces `task_id` values, `bg_<hex>` log paths, and UUIDs before counting. Previously a repeated `bash_background_run → curl-verify → bash_background_kill` cycle evaded detection forever because every call carried a fresh task id / log filename (run_0008 transcript: 12 identical cycles until Ctrl+C).
+- **Lifecycle tools block**: `bash_background_run`/`bash_background_kill` join `MUTATING_TOOLS`+discovery tools as guard-blocking at the 6th equivalent call (warn at 3rd). `bash_background_status` polling stays warn-only.
+- **Prompt rule 15 closed loophole**: re-verifying an unchanged result (same build/probe outcome already obtained) counts as finished — conclude with the final answer instead of repeating verification.
+- **Tests**: `_loop_guard_key` normalization unit test + varying-task-id lifecycle cycle stops at sixth. 291 Python + 38 TypeScript green.
+
 ## [1.5.5] — 2026-12-13
 
 ### SAST Excludes Build Artifacts; Single-Author Metadata
