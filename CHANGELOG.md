@@ -6,7 +6,7 @@ All notable changes to ScopeForge are documented in this file.
 
 ### SAST Excludes Build Artifacts; Single-Author Metadata
 - **SAST directory scans skip generated code**: `IGNORED_DIRS` now includes `.next`, `.nuxt`, `.svelte-kit`, `.cache`, `coverage`, `out`, `.output` (in addition to `node_modules`, `dist`, `build`, …). Previously a Next.js app audit scanned 82 files with 151 findings, mostly `.next/` build artifacts.
-- **Single-author identity**: package metadata author unified to `rajboopathiking <rajboopathiking@gmail.com>` (was `Boopathi Raj <boopathi@neuronestai.in>`); local + global git config set to the same identity for all future commits. Past history unchanged (already single-contributor `rajboopathiking` on GitHub).
+- **Single-author identity**: package metadata author and all git history unified to `rajboopathiking <rajboopathiking@gmail.com>` — the sole author/contributor across every commit, branch, and tag.
 - **Tests**: `test_sast_excludes_build_artifacts` regression. 289 Python + 38 TypeScript green.
 
 ## [1.5.4] — 2026-12-13
