@@ -575,13 +575,51 @@ def git_commit_tool(message: str) -> str:
         return json.dumps({"error": f"git commit failed: {e}"})
 
 
-_PLAN_NETWORK_RE = re.compile(
-    r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|add|ci)\b"
-    r"|\bpip3?\s+install\b"
-    r"|\buv\s+(?:pip\s+install|add|sync)\b"
-    r"|\bcurl\b|\bwget\b"
-    r"|\bgit\s+(?:clone|pull|fetch)\b"
-)
+def _is_network_command(command: str) -> bool:
+    """True when an install/download binary is in *command position*.
+
+    Splits on shell separators and inspects each segment's head token
+    (skipping env assignments / sudo / timeout wrappers), so mentions in
+    arguments or text — ``grep -rn curl src/``, ``echo npm install`` —
+    never false-positive (1.7.1 bug: whole-string regex matched anywhere).
+    """
+    import shlex
+
+    for segment in re.split(r"&&|\|\||;|\n|\|", command or ""):
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            tokens = segment.split()
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or tok == "sudo":
+                i += 1
+                continue
+            if tok in ("timeout", "nice"):
+                i += 1
+                if tok == "timeout" and i < len(tokens) and re.match(r"^[\d.]+[smhd]?$", tokens[i]):
+                    i += 1
+                continue
+            break
+        if i >= len(tokens):
+            continue
+        head = tokens[i].rsplit("/", 1)[-1]
+        rest = tokens[i + 1:]
+        if head in ("curl", "wget"):
+            return True
+        if not rest:
+            continue
+        sub = rest[0]
+        if head in ("npm", "pnpm", "yarn", "bun") and sub in ("install", "add", "ci"):
+            return True
+        if head in ("pip", "pip3") and sub == "install":
+            return True
+        if head == "uv" and ((sub == "pip" and len(rest) > 1 and rest[1] == "install") or sub in ("add", "sync")):
+            return True
+        if head == "git" and sub in ("clone", "pull", "fetch"):
+            return True
+    return False
 
 
 def _plan_network_fast_fail(command: str, allow_network: bool) -> str | None:
@@ -592,7 +630,7 @@ def _plan_network_fast_fail(command: str, allow_network: bool) -> str | None:
     the bash timeout (observed: 120s/180s hangs in run_0008). Detect them
     up front and tell the model to escalate to live mode instead.
     """
-    if allow_network or not _PLAN_NETWORK_RE.search(command or ""):
+    if allow_network or not _is_network_command(command or ""):
         return None
     return json.dumps({
         "error": (
