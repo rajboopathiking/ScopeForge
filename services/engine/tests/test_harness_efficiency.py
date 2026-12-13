@@ -1,0 +1,88 @@
+"""Harness efficiency regressions (v1.5.4): read-tool cache, structured
+result-error classification, MCP schema warning suppression, sandbox
+user-cache writability, finish-the-work prompt rule.
+
+From live run_0008 transcripts: duplicate view/list tool calls every turn,
+successful view_file results mislabeled ✗ (content contained "error:"),
+pydantic field-shadow warnings on every MCP discovery, and bash sandbox
+EPERM on ~/.npm-cache writes during npm installs.
+"""
+import json
+import warnings
+from pathlib import Path
+
+
+class _CountingTool:
+    def __init__(self, name, out):
+        self.name = name
+        self._out = out
+        self.calls = 0
+
+    def invoke(self, args):
+        self.calls += 1
+        return self._out
+
+
+def test_read_tool_result_cached_within_turn():
+    from scopeforge_engine.agents.graph import MultiAgentSecOpsOrchestrator
+
+    orch = MultiAgentSecOpsOrchestrator()
+    view = _CountingTool("view_file", '{"content": "hello"}')
+    r1 = orch._invoke_tool_safely(view, {"file_path": "a.py"}, "tester")
+    r2 = orch._invoke_tool_safely(view, {"file_path": "a.py"}, "tester")
+    assert view.calls == 1
+    assert "hello" in r1 and "hello" in r2 and "cached" in r2
+
+    # Different args execute again.
+    orch._invoke_tool_safely(view, {"file_path": "b.py"}, "tester")
+    assert view.calls == 2
+
+    # Any non-read (mutating) tool invalidates the cache.
+    mut = _CountingTool("write_file", "ok")
+    orch._invoke_tool_safely(mut, {"file_path": "a.py"}, "tester")
+    orch._invoke_tool_safely(view, {"file_path": "a.py"}, "tester")
+    assert view.calls == 3
+
+
+def test_result_is_error_structured():
+    from scopeforge_engine.cli import _result_is_error
+    from scopeforge_engine.tui.widgets.chat_log import _result_is_error as tui_is_error
+
+    # Successful read whose CONTENT mentions error: must not be flagged.
+    ok_payload = json.dumps({"file": "route.ts", "success": True,
+                             "content": "return NextResponse.json({ error: 'x' })"})
+    assert _result_is_error(ok_payload) is False
+    assert tui_is_error(ok_payload) is False
+    assert _result_is_error(json.dumps({"success": False, "error": "boom"})) is True
+    assert _result_is_error(json.dumps({"status": "BLOCKED", "reasons": []})) is True
+    assert _result_is_error(json.dumps(
+        {"return_code": 0, "success": True, "stdout": "error: none"})) is False
+    assert _result_is_error("Error executing bash_cli: boom") is True
+    assert _result_is_error("plain successful output") is False
+
+
+def test_mcp_schema_json_field_no_warning_spam():
+    from scopeforge_engine.mcp_bridge import MCPBridge
+
+    schema = {"properties": {"json": {"type": "string"}, "count": {"type": "integer"}},
+              "required": ["json"]}
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        model = MCPBridge._build_args_schema("mcp_rea_cutter_command", schema)
+    assert model is not None
+    assert not [w for w in rec if "shadows an attribute" in str(w.message)]
+
+
+def test_seatbelt_profile_allows_user_caches(tmp_path):
+    from scopeforge_engine.sandbox import _seatbelt_profile
+
+    profile = _seatbelt_profile(tmp_path, [], allow_network=True)
+    assert ".npm-cache" in profile
+    assert ".npm" in profile
+    assert ".cache" in profile
+
+
+def test_supervisor_prompt_has_finish_work_rule():
+    src = Path(__file__).resolve().parents[1].joinpath(
+        "src/scopeforge_engine/agents/graph.py").read_text(encoding="utf-8")
+    assert "FINISH THE REQUESTED WORK" in src

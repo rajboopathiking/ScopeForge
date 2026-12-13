@@ -9,6 +9,35 @@ from textual.widget import Widget
 from textual.widgets import RichLog
 
 
+def _result_is_error(res_str: str) -> bool:
+    """Classify a tool result from its structured payload when possible.
+
+    Substring scanning false-positives on successful reads whose *content*
+    mentions "error:" (e.g. source code returning {"error": ...}). JSON
+    results are judged by status/success fields; substring cues are kept
+    only for plain-text output. (Mirror of cli._result_is_error.)
+    """
+    try:
+        data = json.loads(res_str)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if data.get("success") is False:
+            return True
+        if str(data.get("status", "")).upper() in ("ERROR", "BLOCKED", "FAILED"):
+            return True
+        rc = data.get("return_code")
+        if isinstance(rc, int) and rc != 0 and data.get("success") is not True:
+            return True
+        return False
+    low = res_str.lower()
+    return any(cue in low for cue in (
+        "error:", "error executing", "traceback (most recent call last):",
+        "command failed", "tool execution error", "not registered",
+        "failed with exit code", "exit code 1", "command not found",
+    ))
+
+
 class ChatStream(Widget):
     """Main terminal stream displaying chat history, tool calls, and agent interactions."""
 
@@ -256,10 +285,7 @@ class ChatStream(Widget):
         if getattr(self, "_stream_active", False):
             self.finish_agent_stream()
         res_str = str(result or "").strip()
-        is_error = any(
-            err in res_str.lower()
-            for err in ("error:", "traceback", "failed", "command failed", "not registered", "exit code 1")
-        )
+        is_error = _result_is_error(res_str)
         status_icon = "✗" if is_error else "✓"
         status_color = "red" if is_error else "green"
 

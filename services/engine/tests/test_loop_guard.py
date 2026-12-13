@@ -116,7 +116,9 @@ async def test_identical_discovery_calls_stop_at_sixth(monkeypatch):
 
     result = await _run(orch, model, tool)
 
-    assert len(executed) == 5  # 6th identical discovery call blocked, not executed
+    # v1.5.4 read-cache: identical calls execute once (reused); the loop
+    # guard still stops the turn at the 6th identical call.
+    assert len(executed) == 1
     assert "Stopped by loop guard" in str(result["messages"][-1].content)
     assert result["token_usage"]["loop_guard_stopped"] == 1
 
@@ -140,7 +142,8 @@ async def test_identical_readonly_polling_warns_but_never_stops(monkeypatch):
 
     result = await _run(orch, model, tool)
 
-    assert executed == ["/tmp/x"] * 10  # legitimate polling completed
+    # v1.5.4 read-cache: first call executes, repeats are served from cache.
+    assert executed == ["/tmp/x"]
     assert model.max_warnings_seen >= 1  # warned at 3...
     assert "Done after polling." in str(result["messages"][-1].content)  # ...but never stopped
     assert result["token_usage"]["loop_guard_stopped"] == 0

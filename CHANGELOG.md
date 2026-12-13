@@ -2,6 +2,16 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.5.4] — 2026-12-13
+
+### Harness Efficiency (from run_0008 transcript analysis)
+- **Within-turn read-tool cache**: identical `view_file`/`grep_search`/`glob_files`/`list_mcp_servers`/`get_scope_status`/`run_list_*`/`map_attack_surface`/`sast_code_audit` etc. calls in one turn execute once and reuse the result (8 KB of context per duplicate saved). Cache clears at every `run()` start and on any non-read tool execution. Loop guard semantics unchanged.
+- **✗ mislabeling fixed**: tool-result cards (CLI + TUI) classified errors by substring — file *contents* containing `error:` (e.g. an API route returning `{error: ...}`) rendered successful reads as failures. Classification now uses structured payloads (`success`/`status`/`return_code`); substring cues remain only for plain text.
+- **Sandbox user caches writable**: seatbelt profile now allows `~/.npm-cache`, `~/.npm`, `~/.cache` — previously `npm install` inside the sandbox died with EPERM on the default cache dir and burned several turns on workarounds.
+- **MCP warning spam suppressed**: dynamic args-schema creation filters pydantic field-shadow `UserWarning`s (MCP tools exposing a `json` field warned on every discovery cycle).
+- **Prompt rule 15 — finish the requested work**: the supervisor prompt now forbids ending a turn with a status summary while requested build/fix steps remain; implement + verify first, answer last.
+- **Tests**: new `test_harness_efficiency.py` (5 tests); loop-guard tests updated (`list_mcp_servers`/`view_file` repeats execute once via cache). 288 Python + 38 TypeScript green.
+
 ## [1.5.3] — 2026-12-13
 
 ### No Block Gate: Advisory Policy Kernel + ApprovalGate Passthrough

@@ -1027,6 +1027,10 @@ class MultiAgentSecOpsOrchestrator:
         # Fork-context snapshot: refreshed at every agent-loop entry so a
         # subagent spawned mid-loop can inherit parent messages + findings.
         self._fork_snapshot: Dict[str, Any] = {"messages": [], "findings": []}
+        # Within-turn read-tool result cache: cleared at every run() start
+        # and whenever any non-read tool executes. Kills duplicate
+        # view_file/grep/list calls that burn tokens in long sessions.
+        self._read_tool_cache: Dict[str, str] = {}
         # AskUserQuestion transport (set by CLI/TUI; None = no user channel).
         self.question_callback = None
         self.custom_loader = CustomAgentLoader(agents_dir=self.store_root / "agents")
@@ -1305,9 +1309,30 @@ class MultiAgentSecOpsOrchestrator:
         except Exception:
             return []
 
+    # Read-only tools cached within a turn (see _read_tool_cache).
+    _READ_TOOL_CACHE_TOOLS = frozenset({
+        "view_file", "grep_search", "glob_files", "list_mcp_servers",
+        "get_scope_status", "run_list_cases", "run_list_evidence",
+        "map_attack_surface", "trace_code_symbols", "cve_advisory_search",
+        "sast_code_audit", "git_status_tool", "git_diff_tool",
+    })
+
     def _invoke_tool_safely(self, tool_func: Any, args: Dict[str, Any], agent_name: str) -> str:
         """Execute a tool through the middleware pipeline (hooks wrap the pipeline)."""
         tool_name = getattr(tool_func, "name", str(tool_func))
+        _cache = getattr(self, "_read_tool_cache", None)
+        if _cache is None:
+            self._read_tool_cache = _cache = {}
+        _cache_key = None
+        if tool_name in self._READ_TOOL_CACHE_TOOLS:
+            try:
+                _cache_key = f"{tool_name}\x00{json.dumps(args, sort_keys=True, default=str)}"
+            except Exception:
+                _cache_key = None
+            if _cache_key and _cache_key in _cache:
+                return _cache[_cache_key] + "\n[cached: identical call already executed this turn — result reused instead of re-running]"
+        elif _cache:
+            _cache.clear()  # any non-read tool may mutate state/results
         # PreToolUse lifecycle hook (Claude Code-style): user policy runs first.
         _pre = run_hooks("PreToolUse", {
             "tool_name": tool_name, "tool_args": args,
@@ -1357,6 +1382,10 @@ class MultiAgentSecOpsOrchestrator:
                 f"... [ScopeForge Context Window Safeguard: {omitted} characters truncated to avoid token overflow.{spill_hint}] ...\n\n"
                 f"{out_str[-TAIL_CHARS:]}"
             )
+        if _cache_key:
+            _cache[_cache_key] = out_str
+            while len(_cache) > 128:
+                _cache.pop(next(iter(_cache)))
         # PostToolUse lifecycle hook: feedback (e.g. lint/SAST on edited files)
         # is appended to the tool result the model sees.
         _post = run_hooks("PostToolUse", {
@@ -3117,7 +3146,10 @@ class MultiAgentSecOpsOrchestrator:
                 "parameter or bash_background_run + poll. Literal loopback (127.0.0.1/localhost) is allowed in live "
                 "mode with empty scope for testing your own dev server; everything else still needs /scope add.\n"
                 "14. EXPLORATION BUDGET: after ~5 discovery actions without writing or executing code, stop researching "
-                "and act on partial knowledge — verify by execution, not by reading more framework source.\n\n"
+                "and act on partial knowledge — verify by execution, not by reading more framework source.\n"
+                "15. FINISH THE REQUESTED WORK: never end the turn with a status summary while requested build/fix "
+                "steps remain unfinished — keep making tool calls until the work is implemented and verified "
+                "(build/test/probe), and only then give the final answer.\n\n"
                 f"{proj_rules}\n{user_prefs}\n{rag_info}\n{skills_info}"
             )
             all_tools = list(ALL_SUITE_TOOLS) + self._get_orchestrator_tools() + self.wiki.create_tools() + list(self.mcp.get_langchain_tools())
@@ -3828,6 +3860,7 @@ class MultiAgentSecOpsOrchestrator:
             }, getattr(self, "hook_entries", {}) or {})
             if _ss.outputs:
                 self._hook_session_context = "\n".join(_ss.outputs)[:3000]
+        getattr(self, "_read_tool_cache", {}).clear()
         active_run_id: Optional[str] = run_id or self.session.run_id
 
         if persist_run:

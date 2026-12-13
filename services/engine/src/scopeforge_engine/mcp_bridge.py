@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from langchain_core.tools import BaseTool, StructuredTool
@@ -190,7 +191,12 @@ class MCPBridge:
         if not fields:
             return None
         safe_model_name = "".join(c if c.isalnum() else "_" for c in tool_name) + "_Schema"
-        return create_model(safe_model_name, **fields)
+        with warnings.catch_warnings():
+            # MCP schemas may legitimately expose fields like "json" that
+            # shadow BaseModel attributes; the warning would spam every
+            # discovery cycle (seen repeatedly in live transcripts).
+            warnings.filterwarnings("ignore", message=".*shadows an attribute.*", category=UserWarning)
+            return create_model(safe_model_name, **fields)
 
     def _make_tool(self, server: MCPServer, tool: MCPTool) -> BaseTool:
         desc = (

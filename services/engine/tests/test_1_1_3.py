@@ -173,5 +173,6 @@ def test_supervisor_prompt_has_discipline_rules():
         "src/scopeforge_engine/agents/graph.py").read_text(encoding="utf-8")
     assert "VERIFY UNFAMILIAR APIS BEFORE CODING AGAINST THEM" in src
     assert "EXPLORATION BUDGET" in src
+    assert "FINISH THE REQUESTED WORK" in src
     assert "no GNU `timeout` binary" in src
     assert "loopback (127.0.0.1/localhost) is allowed in live" in src

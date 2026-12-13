@@ -201,22 +201,39 @@ def _format_tool_call_card(tool_name: str, args: Dict[str, Any], agent: str) -> 
     )
 
 
+def _result_is_error(res_str: str) -> bool:
+    """Classify a tool result from its structured payload when possible.
+
+    Substring scanning false-positives on successful reads whose *content*
+    mentions "error:" (e.g. source code returning {"error": ...}). JSON
+    results are judged by status/success fields; substring cues are kept
+    only for plain-text output.
+    """
+    try:
+        data = json.loads(res_str)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if data.get("success") is False:
+            return True
+        if str(data.get("status", "")).upper() in ("ERROR", "BLOCKED", "FAILED"):
+            return True
+        rc = data.get("return_code")
+        if isinstance(rc, int) and rc != 0 and data.get("success") is not True:
+            return True
+        return False
+    low = res_str.lower()
+    return any(cue in low for cue in (
+        "error:", "error executing", "traceback (most recent call last):",
+        "command failed", "tool execution error", "not registered",
+        "failed with exit code", "exit code 1", "command not found",
+    ))
+
+
 def _format_tool_result_card(tool_name: str, result: str, duration: float = 0.0) -> Panel:
     """Render an elegant tool result card showing observed output lines."""
     res_str = str(result or "").strip()
-    is_error = any(
-        err_cue in res_str.lower()
-        for err_cue in (
-            "error:",
-            "traceback (most recent call last):",
-            "command failed",
-            "tool execution error",
-            "not registered",
-            "failed with exit code",
-            "exit code 1",
-            "command not found",
-        )
-    )
+    is_error = _result_is_error(res_str)
     status_icon = "✗" if is_error else "✓"
     status_color = "bold red" if is_error else "bold green"
     border_color = "red" if is_error else "bright_black"
