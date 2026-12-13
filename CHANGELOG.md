@@ -2,6 +2,12 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.6.0] — 2026-12-13
+
+### Token-Aware Context Compaction
+- **Estimated-token budget replaces the >24-message trigger** (`agents/graph.py`): the ReAct loop no longer pays an LLM summary call on nearly every iteration once history passes 24 messages (52 compactions / 10M+ tokens in `run_0008`). `_estimate_messages_tokens` (conservative chars/3 + tool-args + per-message overhead) gates compaction against `SCOPEFORGE_CONTEXT_TOKEN_BUDGET` (default 32000, floor 4000, invalid → default) with a 96-message backstop. Over budget, `_compact_context_token_aware` keeps the header (system prompt + original goal) plus the newest tail within ~60% of budget, preserving AIMessage↔ToolMessage pairing and the same digest format — so the existing LLM-summary replacement and `record_compaction` RunStore checkpointing apply unchanged. Mock/fork/synthesis paths still use `_compact_context`; an explicit non-default `max_messages` keeps legacy count behavior for existing callers.
+- **Tests**: 6 new tests (`test_token_context.py`) — estimator, budget resolver, under-budget no-compact/no-LLM-call, over-budget header+pairing preservation, mock digest fallback, legacy `max_messages` compatibility. 304 Python + 48 TypeScript green.
+
 ## [1.5.9] — 2026-12-13
 
 ### Stop the Waste: Browser-Verification Rabbit Holes and Cache Self-Invalidation
