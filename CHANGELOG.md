@@ -2,6 +2,11 @@
 
 All notable changes to ScopeForge are documented in this file.
 
+## [1.7.2] — 2026-12-13
+
+### Fast-Fail False-Positive Fix
+- **Plan-mode network fast-fail now matches command position only** (`sec_tools/code_tools.py`): the 1.7.1 whole-string regex incorrectly fast-failed harmless commands mentioning install/download words in arguments or text (`grep -rn curl src/`, `echo npm install is slow`, `cat README.md | grep -c wget`). Detection now splits on shell separators and inspects each segment's head token (skipping env assignments/`sudo`/`timeout` wrappers, `shlex`-parsed), so only real install/download commands in command position fast-fail. Regression tests include a plan-mode `grep -rn curl` executing successfully. 315 Python + 48 TypeScript green.
+
 ## [1.7.1] — 2026-12-13
 
 ### Fix Bundle: Plan-Mode Fast-Fail, Header-Aware Budget, Toolchain Caches
