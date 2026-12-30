@@ -7,13 +7,13 @@
   <p>
     <a href="https://pypi.org/project/scopeforge/"><img src="https://img.shields.io/pypi/v/scopeforge?style=flat-square&amp;color=2563eb&amp;label=PyPI" alt="PyPI Version" /></a>
     <a href="https://pypi.org/project/scopeforge/"><img src="https://img.shields.io/pypi/pyversions/scopeforge?style=flat-square&amp;color=0ea5e9&amp;label=Python" alt="Python Versions" /></a>
-    <a href="https://marketplace.visualstudio.com/items?itemName=YOUR_PUBLISHER.scopeforge"><img src="https://img.shields.io/badge/VS%20Marketplace-ScopeForge-007ACC?style=flat-square&amp;logo=visualstudiocode&amp;logoColor=white" alt="VS Code Marketplace" /></a>
+    <a href="https://marketplace.visualstudio.com/items?itemName=boopathiraj.scopeforge-ai"><img src="https://img.shields.io/badge/VS%20Marketplace-scopeforge--ai-007ACC?style=flat-square&amp;logo=visualstudiocode&amp;logoColor=white" alt="VS Code Marketplace" /></a>
     <a href="https://github.com/rajboopathiking/ScopeForge"><img src="https://img.shields.io/badge/GitHub-rajboopathiking%2FScopeForge-181717?style=flat-square&amp;logo=github" alt="GitHub Repository" /></a>
     <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square" alt="License Apache-2.0" /></a>
   </p>
   <p>
     <a href="https://pypi.org/project/scopeforge/">PyPI Package</a> ·
-    <a href="https://marketplace.visualstudio.com/items?itemName=YOUR_PUBLISHER.scopeforge">VS Code Marketplace</a> ·
+    <a href="https://marketplace.visualstudio.com/items?itemName=boopathiraj.scopeforge-ai">VS Code Marketplace</a> ·
     <a href="https://github.com/rajboopathiking/ScopeForge">GitHub</a> ·
     <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/docs/setup.md">Setup Guide</a> ·
     <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/docs/hackbot.md">Hackbot Docs</a> ·
@@ -22,7 +22,7 @@
 </div>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/rajboopathiking/ScopeForge/main/assets/scopeforge-screenshot.png" alt="ScopeForge TUI in plan mode showing AST taint leads, Hackbot A* paths, ProofGate verification status, and the policy sidebar" width="100%" />
+  <img src="https://raw.githubusercontent.com/rajboopathiking/ScopeForge/main/assets/scopeforge-cli.png" alt="ScopeForge CLI in plan mode showing the banner, enclosed prompt box, AST taint SAST output card, Hackbot A* path, and ProofGate status" width="100%" />
 </p>
 
 **Version:** `1.7.2` · **Stack:** Python (`services/engine`, PyPI `scopeforge`) + TypeScript (`apps/terminal`) · **Default Mode:** `plan` (zero target egress)
@@ -41,12 +41,16 @@
 
 ## Quickstart
 
-### Install from PyPI (`pipx` / `pip` / `uvx`)
+### Install from PyPI (`pip` / `pipx` / `uvx`)
+
+Install the [`scopeforge` package on PyPI](https://pypi.org/project/scopeforge/):
 
 ```bash
+pip install scopeforge
+# or isolated CLI install:
 pipx install scopeforge
-# or: pip install scopeforge
-# or: uvx scopeforge
+# or run without installing:
+uvx scopeforge
 ```
 
 ### Launch & Common Workflows
@@ -73,8 +77,8 @@ claude mcp add scopeforge-hackbot -s user -- scopeforge-hackbot-mcp
 
 ### VS Code Marketplace
 
-- **Extension Listing:** [ScopeForge on Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=YOUR_PUBLISHER.scopeforge) *(replace `YOUR_PUBLISHER.scopeforge` with your published extension ID)*
-- **Quick Open Install:** `ext install YOUR_PUBLISHER.scopeforge`
+- **Extension Listing:** [ScopeForge AI on Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=boopathiraj.scopeforge-ai)
+- **Quick Open Install:** `ext install boopathiraj.scopeforge-ai`
 
 ### From Source (Full Monorepo Dev Loop)
 
