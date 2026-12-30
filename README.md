@@ -1,71 +1,84 @@
-# ScopeForge — Fail-Closed Cybersecurity Research & Coding Agent Harness
+<div align="center">
+  <h1>ScopeForge</h1>
+  <p>
+    <strong>Fail-Closed Cybersecurity Research &amp; Coding Agent Harness</strong><br />
+    Open-source, model-agnostic CLI/TUI harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
+  </p>
+  <p>
+    <a href="https://pypi.org/project/scopeforge/"><img src="https://img.shields.io/pypi/v/scopeforge?style=flat-square&amp;color=2563eb&amp;label=PyPI" alt="PyPI Version" /></a>
+    <a href="https://pypi.org/project/scopeforge/"><img src="https://img.shields.io/pypi/pyversions/scopeforge?style=flat-square&amp;color=0ea5e9&amp;label=Python" alt="Python Versions" /></a>
+    <a href="https://marketplace.visualstudio.com/items?itemName=YOUR_PUBLISHER.scopeforge"><img src="https://img.shields.io/badge/VS%20Marketplace-ScopeForge-007ACC?style=flat-square&amp;logo=visualstudiocode&amp;logoColor=white" alt="VS Code Marketplace" /></a>
+    <a href="https://github.com/rajboopathiking/ScopeForge"><img src="https://img.shields.io/badge/GitHub-rajboopathiking%2FScopeForge-181717?style=flat-square&amp;logo=github" alt="GitHub Repository" /></a>
+    <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square" alt="License Apache-2.0" /></a>
+  </p>
+  <p>
+    <a href="https://pypi.org/project/scopeforge/">PyPI Package</a> ·
+    <a href="https://marketplace.visualstudio.com/items?itemName=YOUR_PUBLISHER.scopeforge">VS Code Marketplace</a> ·
+    <a href="https://github.com/rajboopathiking/ScopeForge">GitHub</a> ·
+    <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/docs/setup.md">Setup Guide</a> ·
+    <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/docs/hackbot.md">Hackbot Docs</a> ·
+    <a href="https://github.com/rajboopathiking/ScopeForge/blob/main/CHANGELOG.md">Changelog</a>
+  </p>
+</div>
 
-> Open-source, model-agnostic CLI/TUI agent harness combining deterministic security boundaries with autonomous code auditing and falsifiable vulnerability verification.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rajboopathiking/ScopeForge/main/assets/scopeforge-screenshot.png" alt="ScopeForge TUI in plan mode showing AST taint leads, Hackbot A* paths, ProofGate verification status, and the policy sidebar" width="100%" />
+</p>
 
-**Version:** `1.7.2`  
-**Languages:** Python (`services/engine`, PyPI package `scopeforge`) + TypeScript (`apps/terminal`)  
-**License:** Apache-2.0  
-**Default Execution Mode:** `plan` (zero target network egress; empty scope denies live requests by default)
-
----
-
-## Core Architecture & Security Guarantees
-
-1. **Deterministic Policy Kernel (`services/engine/src/scopeforge_engine/policy.py`)**:
-   - Empty scope (`[]`) fails closed everywhere; prompts and tool outputs never alter authorized targets.
-   - The deterministic policy kernel (`policy.py`) evaluates URL/host/CIDR matching, IP classes (`BLOCKED_NETWORKS`, `METADATA_IPS`), HTTP budgets, and target-bound `bash_cli`/`mcp_*`/`capture_screenshot` calls **advisorially** — verdicts land in decision reasons, execution is never blocked. (ScopeGate middleware was removed entirely in v1.5.2; the block gate was fully removed in v1.5.3 — `policy.decide()` always allows and `ApprovalGate` is a non-blocking passthrough.)
-2. **DNS-Pinned Egress (`services/engine/src/scopeforge_engine/egress.py`)**:
-   - Resolves DNS during `policy.decide()`, records `Decision.resolved_ips`, pins verified IPs at connect time (`_make_pinned_client`) to defeat DNS rebinding, enforces TLS verification (`verify_tls=True` default), re-authorizes every redirect hop, and strips credential headers cross-origin (`strip_auth_headers`).
-3. **OS Sandboxing, Approval Gate, Redaction & Audit Chain**:
-   - `sandbox.py` strips environment secrets (`clean_env`) and wraps subprocesses (`sandbox-exec`, `bwrap`, `unshare`, POSIX rlimits).
-   - `ApprovalGateMiddleware` fails closed when `approval_callback is None` and gates sensitive tools, `mcp_*`, MCP/skill installation, and destructive/network shell commands.
-   - `RedactionMiddleware` applies `before_llm` secret scrubbing cleanly unless running on explicitly local endpoints (`OLLAMA` / `MOCK` / `localhost`).
-   - `AuditLoggingMiddleware` writes sanitized SHA-256 hash-chained JSONL logs (`verify_chain()`).
-4. **Zero-Fabrication Evidence & Falsifiable PoC Discipline**:
-   - Real baseline-vs-variant HTTP execution (`falsifiable_poc_runner`) with isolated multi-actor credential injection (`SecurityRuntimeContext.actor_sessions`), structural JSON/text/header diffing (`diff_security_evidence`), immutable SHA-256 `EvidenceVault` artifacts (`evidence.py`), and deterministic `ProofGate` validation (`proof_gate.py`, `verify_finding_proof`).
-   - Built-in code intelligence & SAST (`map_attack_surface`, `trace_code_symbols`, `sast_code_audit` with intra-procedural Python AST taint tracking and multi-language sink/IDOR checks, plus optional `semgrep`, `bandit`, `gitleaks`, `trivy`, `nmap`, `nuclei`, `rg`).
-5. **Two-Process Protocol Spine**:
-   - TypeScript CLI/TUI (`apps/terminal`) communicates via NDJSON JSON-RPC 2.0 (`packages/protocol-schema`) with the Python engine (`scopeforge-engine --stdio`).
-6. **Autonomous Hackbot Planner (`hackbot/`)**:
-   - Observation-driven attack planning — not a checklist: an attack-surface **graph** with A\* attack-path search, an asset×dimension **coverage ledger**, **Bayesian hypotheses** generated from graph patterns and updated from falsifiable test outcomes, footprint-aware **tool pickup**, and a health-aware **parallel scheduler** (AIMD concurrency, per-host pacing, circuit breakers). Exposed as agent tools (`hackbot_ingest_plan`, …), a bundled skill (`autonomous-hackbot`), and a stdio MCP server (`scopeforge-hackbot-mcp`, auto-seeded; enable with `/mcp enable hackbot`) usable from Claude Code or any MCP client. See [docs/hackbot.md](docs/hackbot.md).
+**Version:** `1.7.2` · **Stack:** Python (`services/engine`, PyPI `scopeforge`) + TypeScript (`apps/terminal`) · **Default Mode:** `plan` (zero target egress)
 
 ---
 
-## Execution Modes
+## Why ScopeForge?
 
-| Mode | Target Network Egress | Permitted Operations |
-|---|---|---|
-| `plan` *(default)* | **Blocked** | Threat modeling, architecture mapping, source SAST, artifact parsing, hypothesis formulation |
-| `artifacts` | **Blocked** | Offline analysis of HAR, Burp XML, OpenAPI, GraphQL SDL, archives, lockfiles, and evidence diffs |
-| `live` | **Policy-gated** | Authorized scope only: DNS-pinned HTTP probes, multi-actor differential PoCs, operator-approved active checks |
+- **Fail-Closed by Default** — Starts in `plan` mode with zero target network egress; an empty scope (`[]`) denies live requests everywhere.
+- **DNS-Pinned Egress & Sandboxing** — Defeats DNS rebinding via IP pinning (`egress.py`), re-authorizes redirects, strips cross-origin auth headers, and wraps subprocesses (`sandbox.py`).
+- **Zero-Fabrication Evidence (`ProofGate`)** — Unverified SAST or recon leads never get promoted to confirmed findings; live verification requires differential baseline-vs-variant HTTP proof stored in an immutable SHA-256 `EvidenceVault`.
+- **Autonomous Hackbot Planner** — Observation-driven attack-surface graph with A\* path search, Bayesian hypotheses, coverage ledger, AIMD parallel scheduling, and an MCP server (`scopeforge-hackbot-mcp`) usable in ScopeForge or Claude Code.
+- **Model-Agnostic & Offline-Capable** — Works with Anthropic, OpenAI-compatible APIs, Gemini, OpenRouter, Groq, local Ollama/vLLM, and offline `LlamaSecRAG` (SQLite FTS5 + BM25).
 
 ---
 
 ## Quickstart
 
-### Install via PyPI (`pipx` / `pip` / `uvx`)
+### Install from PyPI (`pipx` / `pip` / `uvx`)
 
 ```bash
 pipx install scopeforge
 # or: pip install scopeforge
 # or: uvx scopeforge
+```
 
-# Interactive CLI / TUI & session resume:
+### Launch & Common Workflows
+
+```bash
+# Interactive CLI / TUI & session resume
 sf
 scopeforge --resume
-# Permission modes & scoped rules:
+
+# Permission modes & explicitly scoped target runs
 scopeforge --permission-mode accept-edits -s api.example.com
-# or scriptable CLI:
+
+# Scriptable CLI workflow
 scopeforge init && scopeforge doctor
 scopeforge run start --mode plan
-# Autonomous hackbot (in-agent skill + MCP server for any MCP client):
-#   inside ScopeForge:  /skill activate autonomous-hackbot   |   /mcp enable hackbot
-#   inside Claude Code: claude mcp add scopeforge-hackbot -s user -- scopeforge-hackbot-mcp
+
+# Autonomous Hackbot (inside ScopeForge TUI)
+/skill activate autonomous-hackbot
+/mcp enable hackbot
+
+# Autonomous Hackbot MCP server (inside Claude Code or any MCP client)
+claude mcp add scopeforge-hackbot -s user -- scopeforge-hackbot-mcp
 ```
+
+### VS Code Marketplace
+
+- **Extension Listing:** [ScopeForge on Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=YOUR_PUBLISHER.scopeforge) *(replace `YOUR_PUBLISHER.scopeforge` with your published extension ID)*
+- **Quick Open Install:** `ext install YOUR_PUBLISHER.scopeforge`
 
 ### From Source (Full Monorepo Dev Loop)
 
-> Full setup details: **[docs/setup.md](docs/setup.md)** and **[docs/README.md](docs/README.md)**
+> Full setup details: [docs/setup.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/setup.md) and [docs/README.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/README.md)
 
 ```bash
 pnpm install --frozen-lockfile
@@ -76,19 +89,59 @@ uv run pytest services/engine/tests -q
 node scripts/generate-protocol.mjs --check
 ```
 
-### TUI Shortcuts & Commands
+---
 
-| Shortcut | Secondary | Action | Description |
-|:---:|:---:|:---|:---|
-| <kbd>Ctrl+M</kbd> | <kbd>F1</kbd> | **Model Switcher** | Switch model presets (`OpenRouter`, `Groq`, `Anthropic`, `OpenAI`, `Ollama`, `mock-secops`) or custom base URLs |
-| <kbd>Ctrl+H</kbd> | <kbd>F2</kbd> | **Help Cheatsheet** | Slash commands (`/scope`, `/mode`, `/a2a`, `/mcp`, `/skill`, `/rag`, `/wiki`, `/findings`, `/doctor`) |
-| <kbd>Ctrl+O</kbd> | <kbd>F3</kbd> | **Toggle SecOps Mode** | Cycle `plan` ↔ `artifacts` ↔ `live` |
-| <kbd>Ctrl+B</kbd> | <kbd>F4</kbd> | **Toggle Sidebar** | Show active scope, budgets, A2A trace, and verified findings ledger |
-| <kbd>Ctrl+W</kbd> | <kbd>F5</kbd> | **SecOps Wiki** | Edit persistent preferences, playbooks, and engagement notes (`.scopeforge/wiki/`) |
-| <kbd>Ctrl+Y</kbd> | <kbd>F6</kbd> | **Copy Last Response** | Copy output/code/findings to clipboard |
-| <kbd>Ctrl+T</kbd> | <kbd>F7</kbd> | **Toggle Native Mouse** | Switch between TUI clicks and terminal text selection |
-| <kbd>Ctrl+L</kbd> | — | **Clear Screen** | Reset conversation viewport |
-| <kbd>Ctrl+Q</kbd> | — | **Quit** | Exit ScopeForge |
+## Execution Modes
+
+| Mode | Target Network Egress | Permitted Operations |
+| :--- | :--- | :--- |
+| `plan` *(default)* | **Blocked** | Threat modeling, architecture mapping, source SAST, artifact parsing, hypothesis formulation |
+| `artifacts` | **Blocked** | Offline analysis of HAR, Burp XML, OpenAPI, GraphQL SDL, archives, lockfiles, and evidence diffs |
+| `live` | **Policy-gated** | Authorized scope only: DNS-pinned HTTP probes, multi-actor differential PoCs, operator-approved active checks |
+
+---
+
+## Core Architecture & Security Guarantees
+
+1. **Deterministic Policy Kernel (`services/engine/src/scopeforge_engine/policy.py`)**
+   - Empty scope (`[]`) fails closed everywhere; prompts and tool outputs never alter authorized targets.
+   - Evaluates URL/host/CIDR matching, IP classes (`BLOCKED_NETWORKS`, `METADATA_IPS`), HTTP budgets, and target-bound `bash_cli`, `mcp_*`, and `capture_screenshot` calls **advisorially** — verdicts land in decision reasons while execution is never blocked (`ScopeGate` middleware was removed in `v1.5.2` and the block gate in `v1.5.3`; `policy.decide()` always allows and `ApprovalGate` is a non-blocking passthrough).
+
+2. **DNS-Pinned Egress (`services/engine/src/scopeforge_engine/egress.py`)**
+   - Resolves DNS during `policy.decide()`, records `Decision.resolved_ips`, pins verified IPs at connect time (`_make_pinned_client`) to defeat DNS rebinding, enforces `verify_tls=True` by default, re-authorizes every redirect hop, and strips credential headers cross-origin (`strip_auth_headers`).
+
+3. **OS Sandboxing, Approval Gate, Redaction & Audit Chain**
+   - `sandbox.py` strips environment secrets (`clean_env`) and wraps subprocesses (`sandbox-exec`, `bwrap`, `unshare`, POSIX rlimits).
+   - `ApprovalGateMiddleware` fails closed when `approval_callback is None` and gates sensitive tools, `mcp_*`, MCP/skill installation, and destructive/network shell commands.
+   - `RedactionMiddleware` applies `before_llm` secret scrubbing cleanly unless running on explicitly local endpoints (`OLLAMA` / `MOCK` / `localhost`).
+   - `AuditLoggingMiddleware` writes sanitized SHA-256 hash-chained JSONL logs (`verify_chain()`).
+
+4. **Zero-Fabrication Evidence & Falsifiable PoC Discipline**
+   - Real baseline-vs-variant HTTP execution (`falsifiable_poc_runner`) with isolated multi-actor credential injection (`SecurityRuntimeContext.actor_sessions`), structural JSON/text/header diffing (`diff_security_evidence`), immutable SHA-256 `EvidenceVault` artifacts (`evidence.py`), and deterministic `ProofGate` validation (`proof_gate.py`, `verify_finding_proof`).
+   - Built-in code intelligence & SAST (`map_attack_surface`, `trace_code_symbols`, `sast_code_audit` with intra-procedural Python AST taint tracking and multi-language sink/IDOR checks), plus optional external scanners (`semgrep`, `bandit`, `gitleaks`, `trivy`, `nmap`, `nuclei`, `rg`).
+
+5. **Two-Process Protocol Spine**
+   - TypeScript CLI/TUI (`apps/terminal`) communicates via NDJSON JSON-RPC 2.0 (`packages/protocol-schema`) with the Python engine (`scopeforge-engine --stdio`).
+
+6. **Autonomous Hackbot Planner (`hackbot/`)**
+   - Observation-driven attack planning — not a static checklist: an attack-surface **graph** with A\* attack-path search, an asset×dimension **coverage ledger**, **Bayesian hypotheses** generated from graph patterns and updated from falsifiable test outcomes, footprint-aware **tool pickup**, and a health-aware **parallel scheduler** (AIMD concurrency, per-host pacing, circuit breakers).
+   - Exposed as agent tools (`hackbot_ingest_plan`, …), a bundled skill (`autonomous-hackbot`), and a stdio MCP server (`scopeforge-hackbot-mcp`, auto-seeded; enable with `/mcp enable hackbot`). See [docs/hackbot.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/hackbot.md).
+
+---
+
+## TUI Shortcuts & Slash Commands
+
+| Primary | Secondary | Action | Description |
+| :--- | :--- | :--- | :--- |
+| `Ctrl+M` | `F1` | **Model Switcher** | Switch model presets (`OpenRouter`, `Groq`, `Anthropic`, `OpenAI`, `Ollama`, `mock-secops`) or custom base URLs |
+| `Ctrl+H` | `F2` | **Help Cheatsheet** | Slash commands (`/scope`, `/mode`, `/a2a`, `/mcp`, `/skill`, `/rag`, `/wiki`, `/findings`, `/doctor`) |
+| `Ctrl+O` | `F3` | **Toggle SecOps Mode** | Cycle `plan` ↔ `artifacts` ↔ `live` |
+| `Ctrl+B` | `F4` | **Toggle Sidebar** | Show active scope, budgets, A2A trace, and verified findings ledger |
+| `Ctrl+W` | `F5` | **SecOps Wiki** | Edit persistent preferences, playbooks, and engagement notes (`.scopeforge/wiki/`) |
+| `Ctrl+Y` | `F6` | **Copy Last Response** | Copy output, code, or findings to clipboard |
+| `Ctrl+T` | `F7` | **Toggle Native Mouse** | Switch between TUI clicks and terminal text selection |
+| `Ctrl+L` | — | **Clear Screen** | Reset conversation viewport |
+| `Ctrl+Q` | — | **Quit** | Exit ScopeForge |
 
 ---
 
@@ -103,21 +156,41 @@ scopeforge models list
 uv run scopeforge-engine --stdio
 ```
 
-Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25 (`.scopeforge/rag_store/rag.db`), avoiding remote embedding requirements. External MCP tools connect over persistent stdio JSON-RPC sessions with schema-derived argument validation and advisory policy-kernel checks (`ApprovalGate` is a non-blocking passthrough).
+- **Offline Knowledge Retrieval (`LlamaSecRAG`):** Runs locally on persisted SQLite FTS5 + BM25 (`.scopeforge/rag_store/rag.db`), avoiding remote embedding requirements.
+- **External MCP Tools:** Connect over persistent stdio JSON-RPC sessions with schema-derived argument validation and advisory policy-kernel checks (`ApprovalGate` is a non-blocking passthrough).
+
+---
+
+## Recent Releases
+
+- **`v1.7.2`** — Fast-fail command-position fix
+- **`v1.7.1`** — Plan-mode network fast-fail, header-aware compaction budget, toolchain caches
+- **`v1.7.0`** — Persistent task ledger (`todo_write` / `todo_read`)
+- **`v1.6.0`** — Token-aware context compaction
+- **`v1.5.9`** — Session-cache persistence across bash runs, screenshot preflight, OpenRouter reasoning
+- **`v1.5.8`** — Thinking stream + decision lines (`/thinking`)
+
+Full release history (`v0.1.30` – `v1.7.2`, with `v1.2.x` preserved on `release/1.2.0|1.2.1` branches) is tracked in [CHANGELOG.md](https://github.com/rajboopathiking/ScopeForge/blob/main/CHANGELOG.md).
 
 ---
 
 ## Documentation Index
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v1.7.2` fast-fail command-position fix; `v1.7.1` plan-mode network fast-fail, header-aware compaction budget, toolchain caches; `v1.7.0` persistent task ledger (todo_write/todo_read); `v1.6.0` token-aware context compaction; `v1.5.9` stop the waste: session-cache survives bash, screenshot preflight, OpenRouter reasoning; `v1.5.8` thinking stream + decision lines (/thinking); `v1.5.7` cross-turn read cache + per-run loop guard; `v1.5.6` loop-guard normalization stops start→verify→kill cycles; `v1.5.5` SAST excludes build artifacts + single-author metadata; `v1.5.4` harness efficiency: read-tool cache, ✗ fix, sandbox caches; `v1.5.3` no block gate — advisory kernel + ApprovalGate passthrough; `v1.5.2` ScopeGate removed entirely; `v1.5.1` revert to v1.4.7 codebase; `v1.4.7` sandbox file-size rlimit 64MiB→2GiB + discovery-tool loop guard; `v1.4.6` ScopeGate removed from default pipeline + stop-exact checkpoints; `v1.4.5` local file:// screenshots allowed in live mode; `v1.4.4` minimal long-running execution — iteration slices, loop guard, slice checkpoint; `v1.4.3` revert to v1.1.3 codebase; `v1.1.3` loopback dev testing + bg lifecycle + search honesty; `v1.1.2` resume-anywhere + verification; `v1.1.1` fork-context subagents; `v1.1.0` essential gaps E1–E7; `v1.0.0` stable: classifier auto-mode, /rewind, worktrees, background bash, MCP depth; `v0.1.33` hooks + Tier-0 + OpenCode Go; `v0.1.31` hackbot planner; `v0.1.30` unified `RunStore` workflows, live continuous planner, permissions & release notes) — v1.2.x preserved on `release/1.2.0|1.2.1` branches
-- **[docs/README.md](docs/README.md)** — Full documentation map
-- **[docs/setup.md](docs/setup.md)** — Prerequisites, layout, labs (`labs/tenancy-demo`), troubleshooting
-- **[docs/cybersecurity_harness_comparison.md](docs/cybersecurity_harness_comparison.md)** — Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks
-- **[docs/tools.md](docs/tools.md)** — Risk classes (`R0`–`R6`), `Egress`, external scanner manifests, AST taint SAST, and artifact tools
-- **[docs/authorization.md](docs/authorization.md)** & **[docs/threat-model.md](docs/threat-model.md)** — 12-step policy pipeline, SSRF/DNS rebinding defenses, trust boundaries
-- **[docs/evidence.md](docs/evidence.md)** & **[docs/methodology.md](docs/methodology.md)** — Immutable evidence, redaction, `ProofGate`, T01–T12 methodology
-- **[docs/packaging.md](docs/packaging.md)** — PyPI/npm packaging, SHA-256 launcher verification, SBOM/provenance
-- **[SECURITY.md](SECURITY.md)** & **[CONTRIBUTING.md](CONTRIBUTING.md)** — Responsible disclosure & contributor guide
+| Guide | Topic |
+| :--- | :--- |
+| [docs/README.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/README.md) | Full documentation map |
+| [docs/setup.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/setup.md) | Prerequisites, monorepo layout, labs (`labs/tenancy-demo`), troubleshooting |
+| [docs/hackbot.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/hackbot.md) | Autonomous Hackbot graph, A\* search, Bayesian hypotheses, and MCP server |
+| [docs/tools.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/tools.md) | Risk classes (`R0`–`R6`), `Egress`, external scanner manifests, AST taint SAST, and artifact tools |
+| [docs/authorization.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/authorization.md) | 12-step policy pipeline and authorization guarantees |
+| [docs/threat-model.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/threat-model.md) | SSRF / DNS rebinding defenses and trust boundaries |
+| [docs/evidence.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/evidence.md) | Immutable evidence, redaction, and `ProofGate` |
+| [docs/methodology.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/methodology.md) | `T01`–`T12` verification methodology |
+| [docs/packaging.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/packaging.md) | PyPI/npm packaging, SHA-256 launcher verification, SBOM/provenance |
+| [docs/cybersecurity_harness_comparison.md](https://github.com/rajboopathiking/ScopeForge/blob/main/docs/cybersecurity_harness_comparison.md) | Honest comparison of ScopeForge vs generic coding agents (Claude Code, Aider, OpenHands) and frameworks |
+| [CHANGELOG.md](https://github.com/rajboopathiking/ScopeForge/blob/main/CHANGELOG.md) | Complete release changelog |
+| [SECURITY.md](https://github.com/rajboopathiking/ScopeForge/blob/main/SECURITY.md) | Responsible vulnerability disclosure |
+| [CONTRIBUTING.md](https://github.com/rajboopathiking/ScopeForge/blob/main/CONTRIBUTING.md) | Contributor guide |
 
 ---
 
@@ -125,4 +198,4 @@ Knowledge retrieval (`LlamaSecRAG`) runs offline on persisted SQLite FTS5 + BM25
 
 - Empty scope = **unknown, denied by default**. Only run `live` assessments against targets you are explicitly authorized to test.
 - Never bypass `ProofGate` or treat unverified SAST/recon leads as confirmed vulnerabilities.
-- See [SECURITY.md](SECURITY.md) for vulnerability reporting.
+- See [SECURITY.md](https://github.com/rajboopathiking/ScopeForge/blob/main/SECURITY.md) for responsible disclosure.
